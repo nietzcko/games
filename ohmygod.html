@@ -109,7 +109,7 @@ input[type=file]{width:100%;margin-bottom:8px;font-size:13px}
 
 /* ---------- 1. CONFIG & UTILITIES ---------- */
 const TILE=32, CH=16, CHPX=TILE*CH, FOGC=4;
-const SAVE_KEY='emberwick-save', SAVE_VERSION=5;
+const SAVE_KEY='emberwick-save', SAVE_VERSION=7;
 const RES=['wood','stone','grain','planks','bread'];
 const RES_COL={wood:'#a8703d',stone:'#9aa2ab',grain:'#e6c34c',planks:'#e2b072',bread:'#c8843f'};
 const MS_NAMES=['Camp','Hamlet','Village','Town','City'];
@@ -117,6 +117,7 @@ const PACK=[30,40,55,70,90], HIT_T=[0.5,0.42,0.36,0.3,0.26];
 const HARV_R=46, WEAPON=64, PICK_R=84, DWELL=0.7, ATK_T=0.55;
 const B_GRASS=0,B_FOREST=1,B_ROCKY=2,B_FROST=3,B_WATER=4,B_SAND=5,B_GROVE=6;
 const HOME={x:16,y:16};
+const WORLD={x0:-150,x1:176,y0:-176,y1:136};                // tiles: beyond this lies the sea
 const TAU=Math.PI*2, hyp=Math.hypot;
 const clamp=(v,a,b)=>v<a?a:v>b?b:v;
 const tkey=(tx,ty)=>(tx+32768)*65536+(ty+32768);
@@ -140,13 +141,16 @@ const BT={
   bakery:{name:'Bakery',w:3,h:2,jobs:{baker:1}},
   tower:{name:'Watchtower',w:2,h:2,jobs:{guard:1}},
   bridge:{name:'Old Bridge',w:0,h:0},
+  wall:{name:'City Wall',w:0,h:0},
   outpost:{name:'Frontier Outpost',w:4,h:3,jobs:{guard:1,hauler:1}},
   guardpost:{name:'Guard Post',w:2,h:2,jobs:{guard:2}},
   garden:{name:'Garden',w:3,h:2,pop:1},
   barracks:{name:'Barracks',w:3,h:2,jobs:{soldier:3}},
+  castle:{name:'Castle',w:7,h:5,jobs:{guard:3},pop:4},
 };
 const CHOICES=['house','farm','lumber','quarry','sawmill','bakery','tower','garden'];
-/* Upgrades: every level adds one worker (or one bed) to a building, up to level 3. Cost is this times the current level. */
+/* Upgrades: a building starts as a tent and is rebuilt in logs, then mud brick, then stone. Each step adds one worker (or one bed). */
+const MAX_LVL=4, STAGE=['a tent','logs','mud brick','stone'];
 const UP_COST={lumber:{wood:20,planks:8},quarry:{stone:20,planks:8},farm:{wood:15,planks:10},sawmill:{wood:20,stone:15},bakery:{stone:15,planks:10},house:{wood:15,planks:10},warehouse:{wood:20,stone:20},tower:{stone:20,planks:10},guardpost:{stone:20,planks:10},outpost:{stone:15,planks:15},barracks:{stone:20,planks:10}};
 const CHOICE_COST={house:{planks:20,stone:14,bread:5},farm:{wood:28,planks:14},lumber:{wood:20,planks:10},quarry:{wood:20,planks:14},tower:{stone:28,planks:14},garden:{wood:14,stone:14},sawmill:{wood:28,stone:20},bakery:{wood:20,stone:20,planks:8}};
 /* Workplaces stack what they make beside the door; you or a hauler carry it to storage. */
@@ -155,14 +159,16 @@ const TOOLS=[{name:'Flint axe',hit:0.5,pow:1,dmg:10,col:'#aab2ba'},{name:'Copper
 const TOOL_COST=[{wood:18,stone:10},{wood:28,stone:28,planks:8},{stone:40,planks:28,bread:8},{stone:70,planks:55,bread:20}];
 /* Fighting has its own track, separate from the axe: trained at the staff rack, ending in lightning. */
 const WEAPONS=[{name:'Walking staff',dmg:10,cd:0.55,range:64,col:'#b98a5e'},{name:'Ironwood staff',dmg:14,cd:0.5,range:66,col:'#8d959e'},{name:'Blessed staff',dmg:19,cd:0.46,range:70,col:'#ffe9a3'},
-  {name:'Sunfire staff',dmg:25,cd:0.42,range:80,col:'#ffb347'},{name:'Lightning',dmg:32,cd:0.6,range:150,col:'#bfe3ff',bolt:true}];
+  {name:'Sunfire staff',dmg:25,cd:0.42,range:80,col:'#ffb347'},{name:'Lightning',dmg:26,cd:0.75,range:118,col:'#bfe3ff',bolt:true,faith:3}];
 const WEAPON_COST=[{wood:14,stone:14},{wood:20,stone:28,planks:8},{stone:35,planks:28,bread:8},{stone:55,planks:50,bread:20}];
 const NODE={tree:{res:'wood',hp:4,regen:50},pine:{res:'wood',hp:4,regen:60},elder:{res:'wood',hp:8,regen:220,prot:true},rock:{res:'stone',hp:4,regen:90},ice:{res:'stone',hp:5,regen:160}};
 
 function buildLayout(seed){
-  L={seed,solid:new Map(),reserved:new Set(),road:new Set(),plots:[],patches:[],sites:{},bridge:{x0:0,x1:0},lamps:[]};
+  L={seed,solid:new Map(),reserved:new Set(),road:new Set(),plots:[],patches:[],sites:{},bridge:{x0:0,x1:0},bridges:[],lamps:[]};
   const p1=hash2(seed,11,7)*TAU,p2=hash2(seed,5,23)*TAU;
   L.riverX=y=>30+4*Math.sin(y*0.07+p1)+3*Math.sin(y*0.023+p2);
+  const p3=hash2(seed,31,3)*TAU,p4=hash2(seed,2,41)*TAU;
+  L.riverY=x=>-70+4*Math.sin(x*0.06+p3)+2.5*Math.sin(x*0.021+p4);          // a second river runs east-west, so the land has four quarters
   let x0=99,x1=-99;for(let tx=18;tx<44;tx++)if(isWater(tx,0)||isWater(tx,1)){x0=Math.min(x0,tx);x1=Math.max(x1,tx);}
   L.bridge={x0,x1};
   const E=30;
@@ -177,7 +183,16 @@ function buildLayout(seed){
     {id:'bakery',type:'bakery',x:6,y:5,ms:2,cost:{wood:30,stone:30,planks:10}},
     {id:'tower',type:'tower',x:12,y:3,ms:2,cost:{stone:40,planks:15}},
     {id:'house3',type:'house',x:9,y:-4,ms:2,cost:{wood:30,planks:20}},
-    {id:'bridge',type:'bridge',ms:2,cost:{wood:40,stone:20,planks:30}},
+    {id:'wall',type:'wall',ms:2,cost:{wood:120,stone:150,planks:40}},
+    {id:'bridge',type:'bridge',by:0,ms:2,cost:{wood:40,stone:20,planks:30}},
+    {id:'bridgeN',type:'bridge',by:-112,ms:3,cost:{wood:40,stone:20,planks:30}},       // two more crossings, far north and far south
+    {id:'bridgeS',type:'bridge',by:72,ms:3,cost:{wood:40,stone:20,planks:30}},
+    {id:'bridgeN2',type:'bridge',by:-150,ms:3,cost:{wood:40,stone:20,planks:30}},
+    {id:'bridgeS2',type:'bridge',by:110,ms:3,cost:{wood:40,stone:20,planks:30}},
+    {id:'bridgeW1',type:'bridge',bx:-95,ms:3,cost:{wood:40,stone:20,planks:30}},      // four more across the east-west river
+    {id:'bridgeW2',type:'bridge',bx:-25,ms:3,cost:{wood:40,stone:20,planks:30}},
+    {id:'bridgeE1',type:'bridge',bx:70,ms:3,cost:{wood:40,stone:20,planks:30}},
+    {id:'bridgeE2',type:'bridge',bx:125,ms:3,cost:{wood:40,stone:20,planks:30}},
     {id:'house4',type:'house',x:-8,y:9,ms:3,cost:{planks:40,stone:20,bread:10}},
     {id:'house5',type:'house',x:3,y:11,ms:3,cost:{planks:40,stone:20,bread:10}},
     {id:'choiceA',choices:CHOICES,x:-15,y:5,ms:3,field:[-19,7]},
@@ -187,6 +202,7 @@ function buildLayout(seed){
     {id:'choiceD',choices:CHOICES,x:-17,y:13,ms:4,field:[-21,13]},
     {id:'choiceE',choices:CHOICES,x:8,y:15,ms:4,field:[12,15]},
     {id:'choiceF',choices:CHOICES,x:6,y:-16,ms:4,field:[10,-16]},
+    {id:'castle',type:'castle',x:-24,y:-18,ms:4,cost:{stone:260,planks:170,wood:120,bread:50}},
     {id:'outpost',type:'outpost',x:E+12,y:-5,ms:3,req:'bridge',district:'frontier',cost:{planks:50,stone:40,bread:20}},
     {id:'f_lumber',type:'lumber',x:E+10,y:3,ms:3,req:'outpost',district:'frontier',cost:{wood:30,planks:20}},
     {id:'f_quarry',type:'quarry',x:E+18,y:3,ms:3,req:'outpost',district:'frontier',cost:{wood:30,planks:20}},
@@ -199,13 +215,27 @@ function buildLayout(seed){
   for(const d of defs){
     if(d.cost)ease(d.cost);
     const t=BT[d.type]||{w:3,h:2};d.w=d.type?t.w:3;d.h=d.type?t.h:2;d.district=d.district||'home';
-    if(d.type==='bridge'){d.x=x0;d.y=0;d.zone={x:(x0-0.5)*TILE,y:1*TILE,r:1.3*TILE};reserve(x0-3,-1,x1-x0+7,4,0);}
+    if(d.type==='wall'){d.x=18;d.y=0;d.zone={x:18.5*TILE,y:0.5*TILE,r:1.3*TILE};}
+    else if(d.type==='bridge'&&d.bx===undefined){let a=99,b=-99;for(let tx=18;tx<44;tx++)if(isWater(tx,d.by)||isWater(tx,d.by+1)){a=Math.min(a,tx);b=Math.max(b,tx);}       // across the north-south river
+      d.x=a;d.y=d.by;d.zone={x:(a-0.5)*TILE,y:(d.by+1)*TILE,r:1.3*TILE};d.zone2={x:(b+1.5)*TILE,y:(d.by+1)*TILE,r:1.3*TILE};      // a ring on each bank
+      d.deck={x:a*TILE-8,y:d.by*TILE-2,len:(b-a+1)*TILE+16,vert:false};d.mid={x:(a+b+1)/2*TILE,y:(d.by+1)*TILE};
+      reserve(a-3,d.by-1,b-a+7,4,0);L.bridges.push({id:d.id,vert:false,y:d.by,x0:a,x1:b});}
+    else if(d.type==='bridge'){let a=99,b=-999;for(let ty=-86;ty<-54;ty++)if(isWater(d.bx,ty)||isWater(d.bx+1,ty)){a=Math.min(a,ty);b=Math.max(b,ty);}                   // across the east-west river
+      d.x=d.bx;d.y=a;d.zone={x:(d.bx+1)*TILE,y:(b+1.5)*TILE,r:1.3*TILE};d.zone2={x:(d.bx+1)*TILE,y:(a-0.5)*TILE,r:1.3*TILE};
+      d.deck={x:d.bx*TILE-2,y:a*TILE-8,len:(b-a+1)*TILE+16,vert:true};d.mid={x:(d.bx+1)*TILE,y:(a+b+1)/2*TILE};
+      reserve(d.bx-1,a-3,4,b-a+7,0);L.bridges.push({id:d.id,vert:true,x:d.bx,y0:a,y1:b});}
     else{d.zone={x:(d.x+d.w/2)*TILE,y:(d.y+d.h+0.8)*TILE,r:1.25*TILE};solid(d.x,d.y,d.w,d.h,d.id);reserve(Math.floor(d.x+d.w/2)-1,d.y+d.h,3,2,0);}
     if(d.field)reserve(d.field[0],d.field[1],4,3,0);
     if(d.choices)reserve(Math.floor(d.zone.x/TILE)-4,Math.floor(d.zone.y/TILE)-1,9,4,0);      // keep the choice rings clear of trees
     L.plots.push(d);
   }
   reserve(-1,-1,3,3,0);
+  // the city wall: a rectangle of stone with four gates; it only becomes solid once the wall is built
+  {const X0=-28,X1=20,Y0=-21,Y1=21;L.wallRect={x0:X0,x1:X1,y0:Y0,y1:Y1};L.wall=new Set();L.wallList=[];
+   L.gates=[{x:X1,y:0,dx:1,dy:0},{x:X0,y:0,dx:-1,dy:0},{x:-6,y:Y0,dx:0,dy:-1},{x:0,y:Y1,dx:0,dy:1}];
+   const gate=(tx,ty)=>L.gates.some(g=>g.dx?(tx===g.x&&(ty===g.y||ty===g.y+1)):(ty===g.y&&(tx===g.x||tx===g.x+1)));
+   const put=(tx,ty)=>{const k=tkey(tx,ty);L.reserved.add(k);if(gate(tx,ty)||L.wall.has(k))return;L.wall.add(k);L.wallList.push({tx,ty,tower:gate(tx,ty-1)||gate(tx,ty+1)||gate(tx-1,ty)||gate(tx+1,ty)});};
+   for(let x=X0;x<=X1;x++){put(x,Y0);put(x,Y1);}for(let y=Y0;y<=Y1;y++){put(X0,y);put(X1,y);}}
   L.bell={x:3.5*TILE,y:2.6*TILE,r:1.2*TILE};reserve(2,1,3,3,0);
   L.anvil={x:-2.5*TILE,y:2.6*TILE,r:1.2*TILE};reserve(-4,1,3,3,0);
   L.rack={x:3.5*TILE,y:-2.4*TILE,r:1.2*TILE};reserve(2,-4,3,3,0);
@@ -218,6 +248,11 @@ function buildLayout(seed){
   // the enemy god's four shrines and his dragon's lair, far out in the wilds
   L.shrines=[[-20,-92],[-105,8],[10,98],[140,-40]].map((p,i)=>({i,tx:p[0],ty:p[1],x:p[0]*TILE,y:p[1]*TILE,r:8}));
   L.lair={tx:62,ty:-140,x:62*TILE,y:-140*TILE,r:11};
+  // three Rustcloak cities rise once you rule a city yourself; their houses only become solid then
+  L.citySolid=new Set();
+  L.cities=[['Rustgate',92,10],['Greywatch',-110,-105],['Ironhold',70,95]].map((c,i)=>({i,name:c[0],tx:c[1],ty:c[2],x:c[1]*TILE,y:c[2]*TILE,r:10,
+    houses:[[-7,-6],[-8,2],[7,4],[3,-9],[-2,7]].map(h=>({tx:c[1]+h[0],ty:c[2]+h[1]})),keepT:{tx:c[1]+5,ty:c[2]-1},keep:{x:(c[1]+6)*TILE,y:(c[2]+1.9)*TILE,r:1.4*TILE}}));
+  for(const c of L.cities)for(const h of c.houses.concat([c.keepT]))for(let j=0;j<2;j++)for(let i=0;i<2;i++){L.citySolid.add(tkey(h.tx+i,h.ty+j));reserve(h.tx+i,h.ty+j,1,1,1);}
   for(const h of F.huts)solid(F.tx+h[0],F.ty+h[1],2,2,'hut');
   solid(F.tx-1,F.ty-1,2,1,'stall');F.stall={x:F.x,y:(F.ty+0.9)*TILE,r:1.5*TILE};
   const tl=hyp(T.tx,T.ty);T.stone={x:(T.tx-T.tx/tl*(T.r+1.5))*TILE,y:(T.ty-T.ty/tl*(T.r+1.5))*TILE,r:1.5*TILE};
@@ -231,18 +266,19 @@ function buildLayout(seed){
     {x:T.tx,y:T.ty,r:T.r,b:B_GROVE,d:0.15},
     {x:R.tx,y:R.ty,r:9,b:B_ROCKY,d:0},
   ];
+  for(const c of L.cities)if(c.i)L.patches.unshift({x:c.tx,y:c.ty,r:10.5,b:B_ROCKY,d:0});
   for(const s of L.shrines)L.patches.unshift({x:s.tx,y:s.ty,r:8.5,b:B_ROCKY,d:0});L.patches.unshift({x:L.lair.tx,y:L.lair.ty,r:11,b:B_ROCKY,d:0});
   // roads: A* from the campfire to every home plot, then over the bridge to the frontier
   const addRoad=(ax,ay,bx,by)=>{const p=findPath(ax,ay,bx,by,6000,true);if(!p)return;for(const w of p.raw){const k=tkey(w[0],w[1]);L.road.add(k);L.reserved.add(k);}L.road.add(tkey(ax,ay));};
-  for(const d of defs){if(d.type==='bridge'||d.district!=='home')continue;addRoad(0,0,Math.floor(d.zone.x/TILE),Math.floor(d.zone.y/TILE));}
+  for(const d of defs){if(d.type==='bridge'||d.type==='wall'||d.district!=='home')continue;addRoad(0,0,Math.floor(d.zone.x/TILE),Math.floor(d.zone.y/TILE));}
   addRoad(0,0,3,2);addRoad(0,0,-3,2);addRoad(0,0,3,-3);addRoad(0,0,-4,-3);addRoad(0,0,x0-1,0);
   for(let tx=x0-1;tx<=x1+1;tx++){L.road.add(tkey(tx,0));L.reserved.add(tkey(tx,0));}
   const oz=defs.find(d=>d.id==='outpost').zone,ox=Math.floor(oz.x/TILE),oy=Math.floor(oz.y/TILE);
   addRoad(x1+1,0,ox,oy);
   for(const d of defs)if(d.district==='frontier'&&d.id!=='outpost')addRoad(ox,oy,Math.floor(d.zone.x/TILE),Math.floor(d.zone.y/TILE));
   // a small side ring next to each building, used for upgrades
-  for(const d of defs){if(d.type==='bridge')continue;
-    const ok=(x,y)=>{if(blocked(Math.floor(x/TILE),Math.floor(y/TILE),true))return false;for(const o of defs)if(o!==d&&hyp(o.zone.x-x,o.zone.y-y)<2*TILE)return false;
+  for(const d of defs){if(d.type==='bridge'||d.type==='wall')continue;
+    const ok=(x,y)=>{if(L.wall.has(tkey(Math.floor(x/TILE),Math.floor(y/TILE))))return false;if(blocked(Math.floor(x/TILE),Math.floor(y/TILE),true))return false;for(const o of defs)if(o!==d&&hyp(o.zone.x-x,o.zone.y-y)<2*TILE)return false;
       for(const o of [L.bell,L.anvil,L.rack,L.stable,HOME])if(hyp(o.x-x,o.y-y)<2*TILE)return false;return true;};
     for(const [ox,oy] of [[-2.4,0],[2.4,0],[0,1.9],[-2.4,1.3],[2.4,1.3],[-3.4,0],[0,2.8],[-3.2,-2.6],[3.2,-2.6],[3.4,0]]){const x=d.zone.x+ox*TILE,y=d.zone.y+oy*TILE;if(ok(x,y)){d.up={x,y,r:0.62*TILE};break;}}}
   // lantern spots along home roads (revealed as the city grows)
@@ -251,12 +287,20 @@ function buildLayout(seed){
 }
 
 /* ---------- 3. WORLD & CHUNKS ---------- */
-function isWater(tx,ty){return Math.abs(tx+0.5-L.riverX(ty+0.5))<1.7;}
-function isBridge(tx,ty){return (ty===0||ty===1)&&tx>=L.bridge.x0&&tx<=L.bridge.x1;}
+const edgeDist=(tx,ty)=>Math.min(tx-WORLD.x0,WORLD.x1-tx,ty-WORLD.y0,WORLD.y1-ty);
+const coast=(tx,ty)=>3+4*vnoise(L.seed+7,tx/9,ty/9);        // a wobbly shoreline
+function isWater(tx,ty){
+  if(tx>18&&tx<42&&Math.abs(tx+0.5-L.riverX(ty+0.5))<1.7)return true;
+  if(ty>-81&&ty<-59&&Math.abs(ty+0.5-L.riverY(tx+0.5))<1.7)return true;
+  const d=edgeDist(tx,ty);return d<8&&d<coast(tx,ty);
+}
+function isBridge(tx,ty){for(const b of L.bridges){if(b.vert){if((tx===b.x||tx===b.x+1)&&ty>=b.y0&&ty<=b.y1)return b.id;}else if((ty===b.y||ty===b.y+1)&&tx>=b.x0&&tx<=b.x1)return b.id;}return null;}
 function patchAt(tx,ty){const x=tx+0.5,y=ty+0.5,wob=(hash2(L.seed+9,tx,ty)-0.5)*1.2;
   for(const p of L.patches){const dx=x-p.x,dy=y-p.y,r=p.r+(p.d>0?wob:0);if(dx*dx+dy*dy<r*r)return p;}return null;}
 function biomeAt(tx,ty){
-  if(tx>18&&tx<42){const d=Math.abs(tx+0.5-L.riverX(ty+0.5));if(d<1.7)return B_WATER;if(d<2.7)return B_SAND;}
+  if(isWater(tx,ty))return B_WATER;
+  if((tx>17&&tx<43&&Math.abs(tx+0.5-L.riverX(ty+0.5))<2.7)||(ty>-82&&ty<-58&&Math.abs(ty+0.5-L.riverY(tx+0.5))<2.7))return B_SAND;
+  {const d=edgeDist(tx,ty);if(d<10&&d<coast(tx,ty)+1.6)return B_SAND;}
   const p=patchAt(tx,ty);if(p)return p.b;
   if(tx*tx+ty*ty<169)return B_GRASS;
   const s=L.seed;
@@ -284,8 +328,9 @@ function poiFor(cx,cy){
   if(hyp(tx,ty)<26)return null;
   for(const sh of L.shrines)if(hyp(tx-sh.tx,ty-sh.ty)<16)return null;
   if(hyp(tx-L.lair.tx,ty-L.lair.ty)<18)return null;
+  for(const c of L.cities)if(hyp(tx-c.tx,ty-c.ty)<17)return null;
   for(const id in L.sites){const st=L.sites[id];if(hyp(tx-st.tx,ty-st.ty)<st.r+10)return null;}
-  if(Math.abs(tx-L.riverX(ty))<6)return null;
+  if(Math.abs(tx-L.riverX(ty))<6||Math.abs(ty-L.riverY(tx))<6||edgeDist(tx,ty)<13)return null;
   if(tx>28&&tx<62&&Math.abs(ty)<22)return null;
   const t=hash2(s+202,cx,cy),key=ckey(cx,cy),st=G.pois[key];
   const p={key,type:t<0.4?'cache':t<0.7?'stranded':'ruin',kind:Math.floor(hash2(s+204,cx,cy)*4),tx,ty,x:(tx+0.5)*TILE,y:(ty+0.5)*TILE,done:st===1,dwell:0,dt:0,hintT:0};
@@ -355,10 +400,13 @@ function bringBlight(x,y,rt){     // the enemy god's answer: the ground withers 
 
 /* ---------- 4. NAVIGATION (tile grid + bounded A*) ---------- */
 function blocked(tx,ty,noBridge){
-  if(L.solid.has(tkey(tx,ty)))return true;
-  if(tx>18&&tx<42&&isWater(tx,ty))return !(!noBridge&&G&&G.B.bridge&&G.B.bridge.built&&isBridge(tx,ty));
+  const k=tkey(tx,ty);if(L.solid.has(k))return true;
+  if(!noBridge&&G&&G.B.wall&&G.B.wall.built&&L.wall.has(k))return true;
+  if(!noBridge&&G&&G.ms>=4&&L.citySolid.has(k))return true;
+  if(isWater(tx,ty)){if(noBridge||!G||!G.B.bridge)return true;const id=isBridge(tx,ty);return !(id&&G.B[id].built);}
   return false;
 }
+const inCity=(x,y)=>x>L.wallRect.x0*TILE&&x<(L.wallRect.x1+1)*TILE&&y>L.wallRect.y0*TILE&&y<(L.wallRect.y1+1)*TILE;
 const bpx=(x,y)=>blocked(Math.floor(x/TILE),Math.floor(y/TILE));
 function boxBlocked(x,y,r){return bpx(x-r,y-r)||bpx(x+r,y-r)||bpx(x-r,y+r)||bpx(x+r,y+r);}
 function moveCollide(e,dx,dy,r){
@@ -410,7 +458,7 @@ function newState(seed){
     factions:{fern:{disc:false,h:0},thorn:{disc:false,h:0,entered:false,pact:false},bandit:{disc:false,h:0},ash:{disc:false,h:0}},
     raid:{state:'none',cd:0,t:0,chk:0},settings:{raids:true},faith:60,faithRate:0,life:new Map(),lifeAll:false,rains:[],rings:[],fedT:5,fed:false,praying:false,
     decor:0,pending:0,recruits:0,nextId:1,tool:0,anvil:{cost:TOOL_COST[0],paid:{},dwell:0,dt:0,hintT:-9},weapon:0,rack:{cost:WEAPON_COST[0],paid:{},dwell:0,dt:0,hintT:-9},bolts:[],
-    mount:0,stable:{cost:MOUNT_COST[0],paid:{},dwell:0,dt:0,hintT:-9},shrines:[false,false,false,false],shrineSeen:[false,false,false,false],shrineClr:[0,0,0,0],dragonDead:false,lairSeen:false,critters:[],critT:2,endT:1,tips:{},fly:0,ctx:null,terr:null,
+    armyFollow:true,cities:[false,false,false],citySeen:[false,false,false],cityClr:[0,0,0],tribT:0,mount:0,stable:{cost:MOUNT_COST[0],paid:{},dwell:0,dt:0,hintT:-9},shrines:[false,false,false,false],shrineSeen:[false,false,false,false],shrineClr:[0,0,0,0],dragonDead:false,lairSeen:false,critters:[],critT:2,endT:1,tips:{},fly:0,ctx:null,terr:null,
     respawn:{thorn:[],bandit:[]},slowT:0,fastT:0,saveT:20,driftT:0,pathBudget:0,bellDwell:0,found:0,smokeT:0};
   for(const p of L.plots){
     const b={id:p.id,p,type:p.type||null,built:false,paid:{},cost:p.cost||null,zone:p.zone,dwell:0,dt:0,disabledUntil:0,craftT:0,active:0,shotCd:0,fields:null,hintT:-9,pile:0,lvl:1,upg:null};
@@ -423,7 +471,7 @@ function popCap(){let c=0;for(const id in G.B){const b=G.B[id];if(b.built&&BT[b.
 const maxHp=()=>100+G.up.hp*20+MOUNTS[G.mount].hp;
 function invTotal(){const i=G.player.inv;return i.wood+i.stone+i.grain+i.planks+i.bread;}
 const packCap=()=>PACK[G.ms]+G.up.pack*6;
-const eastSide=(x,y)=>x>L.riverX(y/TILE)*TILE;
+const eastSide=(x,y)=>(x>L.riverX(y/TILE)*TILE?1:0)+(y<L.riverY(x/TILE)*TILE?2:0);      // which of the four quarters a point is in
 function depots(){const a=[];if(G.B.warehouse.built)a.push(G.B.warehouse);if(G.B.outpost.built)a.push(G.B.outpost);return a;}
 function nearestDepot(x,y){let best=null,bd=1e18;const e=eastSide(x,y);for(const b of depots()){const d=hyp(b.zone.x-x,b.zone.y-y)+(eastSide(b.zone.x,b.zone.y)!==e?3000:0);if(d<bd){bd=d;best=b;}}return best;}
 function requestSave(){G.saveT=Math.min(G.saveT,1);}
@@ -454,7 +502,8 @@ function chooseBuild(b,type){if(b.type||!CHOICES.includes(type))return;b.type=ty
 function finishBuilding(b){
   b.built=true;b.dwell=0;const nm=BT[b.type].name;revealAt(b.zone.x,b.zone.y,8);if(b.type!=='bridge')bringLife(b.zone.x,b.zone.y,3);celebrate(b.zone.x,b.zone.y-40);
   if(b.id==='house1'&&G.villagers.length===0)toast('House complete! Stand in the ring at its door to breathe life into your first villager ('+lifeCost()+' faith).','good');
-  else if(b.type==='bridge')toast('The Old Bridge is restored. The eastern frontier is open — unknown folk may live out there.','good');
+  else if(b.type==='wall')toast('The City Wall stands! Beasts cannot get in, attackers must come through a gate, and every gate shoots at raiders.','good');
+  else if(b.type==='bridge')toast(b.id==='bridge'?'The Old Bridge is restored. The eastern frontier is open — unknown folk may live out there.':'Another old bridge is restored — a new way across the river.','good');
   else if(b.type==='outpost')toast('Frontier Outpost founded! Unload here too (it shares the city stock). New frontier plots are staked out nearby.','good');
   else toast(nm+' complete!','good');
   if(b.type==='warehouse')tip('wh','Unload your backpack inside the warehouse ring. Building sites use your backpack first, then city stock. The anvil by the sacred fire upgrades your axe; the staff rack trains fighting.');
@@ -479,8 +528,8 @@ function assignRole(role){const v=G.villagers.find(v=>!v.job),s=jobSlots().find(
 const MS_REQ=[[['b','warehouse'],['b','house1'],['b','lumber'],['pop',2]],[['b','quarry'],['b','farm'],['pop',4]],[['b','sawmill'],['b','bakery'],['b','tower'],['pop',7]],[['b','bridge'],['b','outpost'],['pop',11]]];
 const MS_UNLOCK=['',
   'Unlocked: Quarry, Farm and a second House. Backpack 40.',
-  'Unlocked: Sawmill, Bakery, Watchtower, a third House, the Barracks (soldiers who march with you) and the Old Bridge to the east. Guards, backpack 55.',
-  'Unlocked: Frontier Outpost beyond the bridge, two more Houses and two free-choice plots. Backpack 70.',
+  'Unlocked: Sawmill, Bakery, Watchtower, a third House, the Barracks (soldiers who march with you), the City Wall and the Old Bridge to the east. Guards, backpack 55.',
+  'Unlocked: Frontier Outpost beyond the bridge, two more Houses, two free-choice plots, and seven more old bridges across both rivers. Backpack 70.',
   'Unlocked: four more free plots and backpack 90. Lanterns light every road. Now the gold arrow points to the Ashen shrines.'];
 const reqDone=r=>r[0]==='b'?G.B[r[1]].built:G.villagers.length>=r[1];
 function checkMilestone(){if(G.ms>=4||!MS_REQ[G.ms].every(reqDone))return;G.ms++;banner('Your settlement is now a '+MS_NAMES[G.ms]+'!',MS_UNLOCK[G.ms]);celebrate(HOME.x,HOME.y);assignIdle();requestSave();}
@@ -490,7 +539,7 @@ const MIRACLES=[
 const choiceSpot=(b,i)=>({x:b.zone.x+((i%4)-1.5)*1.7*TILE,y:b.zone.y+Math.floor(i/4)*1.8*TILE,r:0.62*TILE});      // two rows of four
 const clearSpot=b=>({x:b.zone.x+3.6*TILE,y:b.zone.y,r:0.62*TILE});
 const slotCap=(b,r)=>BT[b.type].jobs[r]+(b.lvl-1);
-function upCost(b){const c={},u=UP_COST[b.type];for(const r in u)c[r]=u[r]*b.lvl;return c;}
+function upCost(b){if(b.lvl<=1)return {wood:24};const c={},u=UP_COST[b.type];for(const r in u)c[r]=u[r]*b.lvl;if(b.lvl>=3)c.stone=(c.stone||0)+25;return c;}       // logs want wood, stone wants stone
 function getUpg(b){if(!b.upg||b.upg.lvl!==b.lvl||b.upg.type!==b.type)b.upg={lvl:b.lvl,type:b.type,cost:upCost(b),paid:{},dwell:0,dt:0,hintT:-9};return b.upg;}
 const tradeSpot=i=>({x:L.sites.fern.stall.x+(i-1)*2.3*TILE,y:L.sites.fern.stall.y+0.6*TILE,r:0.8*TILE});
 const faithMax=()=>100+25*G.ms+25*(4-shrinesLeft());
@@ -509,7 +558,7 @@ function castMiracle(id){
     if(!n)return say('No villagers nearby');floatT(P.x,P.y-52,n+' villagers blessed','#ffe9a3');
   }else if(id==='awe'){                                     // a peaceful way to end a fight
     rad=7;let n=0;for(const e of G.enemies){if(e.dead||hyp(e.x-P.x,e.y-P.y)>rad*TILE)continue;n++;
-      if(e.raid){if(e.loot){for(const r in e.loot)G.wh[r]+=e.loot[r];e.loot=null;}e.st='flee';e.failN=0;}else if(e.kind==='wolf'){e.dead=true;spawnP(e.x,e.y-10,'#c9ced6',8,80);}else if(!e.boss)e.stun=e.wild?4:10;}
+      if(e.raid){if(e.loot){for(const r in e.loot)G.wh[r]+=e.loot[r];e.loot=null;}e.st='flee';e.failN=0;}else if(e.kind==='wolf'&&!e.roam){e.dead=true;spawnP(e.x,e.y-10,'#c9ced6',8,80);}else if(!e.boss)e.stun=e.roam?2:e.wild?4:10;}
     if(!n)return say('Nothing here to drive away');floatT(P.x,P.y-52,'They cower before the light','#ffd9e2');
   }
   G.faith-=cost;if(G.rings.length<8)G.rings.push({x:P.x,y:P.y,t:0,r:rad*TILE,col:m.col});return true;
@@ -547,6 +596,7 @@ function objective(){
   if(G.ms>=4&&G.factions.ash.disc&&!G.dragonDead){const s=nearestShrine(G.player.x,G.player.y);
     if(s)return {t:'Cleanse the Ashen shrines ('+(4-shrinesLeft())+'/4): defeat the wraiths, then stand at the obelisk. Soldiers and a mount help.',x:s.x,y:s.y+1.6*TILE};
     return {t:'Every shrine is cleansed. Slay the dragon at the Ashen Peak.',x:L.lair.x,y:L.lair.y};}
+  if(G.ms>=4&&G.dragonDead&&citiesLeft()){const c=nearestCity(G.player.x,G.player.y);return {t:'Conquer the Rustcloak cities ('+(3-citiesLeft())+'/3): beat the garrison, then stand at the keep.',x:c.keep.x,y:c.keep.y};}
   if(G.ms>=4){const b=open();if(!b)return {t:'The land is whole. Roam it as you please.'};
     return b.type?{t:'Keep growing: '+BT[b.type].name+' needs '+needText(b),x:b.zone.x,y:b.zone.y}:{t:'A free plot awaits — stand in its ring to choose a building.',x:b.zone.x,y:b.zone.y};}
   for(const r of MS_REQ[G.ms]){if(reqDone(r))continue;
@@ -746,7 +796,7 @@ function damageEnemy(e,d,fx,fy,byPlayer){
   if(e.hp<=0)killEnemy(e,byPlayer);
 }
 function killEnemy(e,byPlayer){
-  e.dead=true;if(e.kind==='dragon')slayDragon(e);spawnP(e.x,e.y-12,e.kind==='thorn'?'#7d6bb0':'#8a3b33',12,90);
+  e.dead=true;if(e.kind==='boar')for(let k=0;k<2;k++)spawnDrop(e.x,e.y-8,'bread',false);if(e.kind==='dragon')slayDragon(e);spawnP(e.x,e.y-12,e.kind==='thorn'?'#7d6bb0':'#8a3b33',12,90);
   if(e.loot){let any=false;for(const r in e.loot){G.wh[r]+=e.loot[r];any=true;}if(any)floatT(e.x,e.y-44,'Loot recovered','#bfe8a0');e.loot=null;}
   if(e.raid)G.raid.killed++;
   else if(!e.wild){G.respawn[e.fac].push(G.time+100);if(byPlayer)setHost(e.fac,G.factions[e.fac].h+(e.fac==='thorn'?10:3));}
@@ -852,7 +902,7 @@ function tickFactions(){
   G.terr=(F.thorn.disc&&dT<S.thorn.r)?'thorn':(F.bandit.disc&&dB<S.bandit.r)?'bandit':null;
   if(++G.driftT>=15){G.driftT=0;
     if(F.ash.disc){const base=G.dragonDead?0:shrinesLeft()?55+5*shrinesLeft():0;if(F.ash.h!==base)F.ash.h+=F.ash.h<base?1:-1;}
-    if(F.bandit.disc&&F.bandit.h!==70)setHost('bandit',F.bandit.h+(F.bandit.h<70?1:-1));
+    {const base=citiesLeft()?(G.ms>=4?80:70):0;if(F.bandit.disc&&F.bandit.h!==base)setHost('bandit',F.bandit.h+(F.bandit.h<base?1:-1));}      // conquer every city and the Rustcloaks keep the peace
     if(F.thorn.disc&&G.terr!=='thorn'){const base=F.thorn.pact?5:F.thorn.entered?30:10;if(F.thorn.h!==base)setHost('thorn',F.thorn.h+(F.thorn.h<base?1:-1));}}
   manageSites(dT,dB);
   for(const e of G.enemies)if(e.wild&&hyp(e.x-P.x,e.y-P.y)>60*TILE)e.dead=true;
@@ -870,9 +920,13 @@ function doTrade(i){const t=TRADES[i];if(!t)return;for(const r in t.give)if(G.wh
 const COMPASS=['east','south-east','south','south-west','west','north-west','north','north-east'];
 const compass=a=>COMPASS[((Math.round(a/(TAU/8))%8)+8)%8];
 function planRaid(fac){
-  const R=G.raid,s=fac==='ash'?(nearestShrine(HOME.x,HOME.y)||L.lair):L.sites[fac],target=(G.B.outpost.built&&Math.random()<0.35)?'frontier':'home';
+  const R=G.raid,s=fac==='ash'?(nearestShrine(HOME.x,HOME.y)||L.lair):(fac==='bandit'&&G.ms>=4&&nearestCity(HOME.x,HOME.y))||L.sites[fac],target=(G.B.outpost.built&&Math.random()<0.35)?'frontier':'home';
   const goal=target==='home'?(G.B.warehouse.built?G.B.warehouse.zone:HOME):G.B.outpost.zone;
   const base=Math.atan2(s.y-goal.y,s.x-goal.x),tl=v=>Math.floor(v/TILE);let sp=null;
+  if(target==='home'&&G.B.wall.built){                // with a wall up, attackers gather outside the gate facing their home
+    const gs=L.gates.slice().sort((a,b)=>{const f=g=>{let d=Math.abs(Math.atan2(g.dy,g.dx)-base);return d>Math.PI?TAU-d:d;};return f(a)-f(b);});
+    for(const g of gs){for(const d of [6,4,2.5]){const x=(g.x+0.5+g.dx*d)*TILE,y=(g.y+0.5+g.dy*d)*TILE;if(!bpx(x,y)&&findPath(tl(x),tl(y),tl(goal.x),tl(goal.y),14000)){sp={x,y,a:Math.atan2(g.dy,g.dx)};break;}}if(sp)break;}
+  }
   for(let k=0;k<12&&!sp;k++){                       // nearest reachable spot towards the attackers' home
     const a=base+(k?((k%2?1:-1)*Math.ceil(k/2)*0.3):0),d=(k>6?14:19)*TILE,x=goal.x+Math.cos(a)*d,y=goal.y+Math.sin(a)*d;
     if(bpx(x,y))continue;if(findPath(tl(x),tl(y),tl(goal.x),tl(goal.y),9000))sp={x,y,a};}
@@ -882,12 +936,12 @@ function planRaid(fac){
   banner('Raid warning',msg);toast('Raid warning — guards and towers will defend, and villagers will take shelter. Watch the red arrow.','bad');
 }
 function launchRaid(){
-  const R=G.raid,f=G.factions[R.fac],n=clamp(2+Math.floor(G.ms*0.75)+Math.floor((f.h-60)/15),2,7),works=[];
+  const R=G.raid,f=G.factions[R.fac],n=clamp(2+Math.floor(G.ms*0.75)+Math.floor((f.h-60)/15)+(R.fac==='bandit'&&G.ms>=4?citiesLeft():0),2,9),works=[];
   for(const id in G.B){const b=G.B[id];if(b.built&&b.p.district===R.target&&['lumber','quarry','farm','sawmill','bakery'].includes(b.type))works.push(b);}
   Object.assign(R,{state:'active',t:0,stolen:{},taken:{},stock0:Object.assign({},G.wh),killed:0,escaped:0,total:n,sabotaged:[],left:n,blighted:0});
   for(let i=0;i<n;i++){
     const a=i*2.1;let x=R.sx+Math.cos(a)*14,y=R.sy+Math.sin(a)*14;if(bpx(x,y)){x=R.sx;y=R.sy;}
-    const e=spawnEnemy(R.fac,x,y,{raid:true,st:'approach',hp:28+G.ms*5,max:28+G.ms*5,dmg:5+G.ms,sp:50});
+    const e=spawnEnemy(R.fac,x,y,{raid:true,st:'approach',hp:28+G.ms*5+tough(),max:28+G.ms*5+tough(),dmg:5+G.ms+Math.floor(G.weapon/2),sp:50});
     if(i===1&&works.length&&n>=3){const b=works[Math.floor(Math.random()*works.length)];e.role='sabotage';e.bid=b.id;e.ox=b.zone.x;e.oy=b.zone.y;}
     else{e.role='loot';e.ox=R.gx+Math.cos(a)*16;e.oy=R.gy+Math.sin(a)*12;}
     if(R.fac==='ash'&&e.role==='loot'){const bs=Object.values(G.B).filter(b=>b.built&&b.p.district===R.target&&b.type!=='bridge');if(bs.length){const b=bs[Math.floor(Math.random()*bs.length)];e.ox=b.zone.x;e.oy=b.zone.y;}}     // wraiths come to blight, not to steal
@@ -1004,7 +1058,7 @@ function updPois(P,dt){
     if(p.type==='cache'){if(d<44)openCache(p);}
     else if(p.type==='stranded'){
       if(p.kind<2&&!p.wolves&&d<16*TILE){p.wolves=true;                 // half of all travellers are cornered by wolves
-        for(let k=0;k<3;k++){const a=k*2.1+1,x=p.x+Math.cos(a)*46,y=p.y+Math.sin(a)*34;spawnEnemy('wolf',bpx(x,y)?p.x:x,bpx(x,y)?p.y+20:y,{wild:true,poi:p.key,hx:p.x,hy:p.y,hp:20,max:20,dmg:3,sp:80});}
+        for(let k=0;k<3;k++){const a=k*2.1+1,x=p.x+Math.cos(a)*46,y=p.y+Math.sin(a)*34;spawnEnemy('wolf',bpx(x,y)?p.x:x,bpx(x,y)?p.y+20:y,{wild:true,poi:p.key,hx:p.x,hy:p.y,hp:20+G.weapon*9,max:20+G.weapon*9,dmg:3+Math.floor(G.weapon/2),sp:80});}
         tip('wolves','Wolves have cornered a traveller! Drive them off — you fight automatically when close — and the traveller will join you.');}
       p.threat=!!p.wolves&&G.enemies.some(e=>e.poi===p.key&&!e.dead);
       if(d<52&&!p.threat){p.dwell+=dt;if(p.dwell>0.5){
@@ -1041,10 +1095,10 @@ function updZones(P,dt){
   // the staff rack: the separate fighting track, paid the same way
   const K=G.rack;
   if(G.weapon<4&&hyp(P.x-L.rack.x,P.y-L.rack.y)<L.rack.r){
-    if(false){if(G.time-K.hintT>4){K.hintT=G.time;floatT(P.x,P.y-48,'Next fighting rank unlocks at '+MS_NAMES[G.weapon],'#ffe9a8');}}
+    if(G.weapon===3&&shrinesLeft()>2){if(G.time-K.hintT>4){K.hintT=G.time;floatT(P.x,P.y-48,'Lightning must be won: cleanse two Ashen shrines','#ffe9a8');}}
     else{K.dwell+=dt;if(K.dwell>DWELL&&donate(K,dt,true,L.rack.x,L.rack.y-20)){
       G.weapon++;K.cost=WEAPON_COST[G.weapon]||null;K.paid={};K.dwell=0;celebrate(L.rack.x,L.rack.y-30);
-      toast(G.weapon===4?'You have mastered Lightning! Bolts strike enemies from afar and leap to others nearby.':'Trained: '+WEAPONS[G.weapon].name+'. You hit harder and faster in a fight.','good');requestSave();}}
+      toast(G.weapon===4?'You have mastered Lightning! Each bolt costs 3 faith and leaps to one more enemy; without faith you fight with the staff.':'Trained: '+WEAPONS[G.weapon].name+'. You hit harder and faster in a fight.','good');requestSave();}}
   }else{K.dwell=0;K.dt=0;}
   // life: stand at a house door and a new villager is born there (needs a free bed and faith)
   for(const id in G.B){
@@ -1057,11 +1111,11 @@ function updZones(P,dt){
     toast('A new villager steps out of the light and looks for work.','good');checkMilestone();
   }
   // upgrades: stand in a building's small side ring to pay for one more worker or bed
-  for(const id in G.B){const b=G.B[id],c=b.p.up;if(!b.built||!c||!UP_COST[b.type]||b.lvl>=3)continue;
+  for(const id in G.B){const b=G.B[id],c=b.p.up;if(!b.built||!c||!UP_COST[b.type]||b.lvl>=MAX_LVL)continue;
     if(hyp(P.x-c.x,P.y-c.y)>=c.r){if(b.upg){b.upg.dwell=0;b.upg.dt=0;}continue;}
     const u=getUpg(b);u.dwell+=dt;
     if(u.dwell>DWELL&&donate(u,dt,true,(b.p.x+b.p.w/2)*TILE,(b.p.y+b.p.h/2)*TILE)){
-      b.lvl++;b.upg=null;celebrate(b.zone.x,b.zone.y-40);toast(BT[b.type].name+' upgraded to level '+b.lvl+': room for one more '+(b.type==='house'?'villager.':'worker.'),'good');assignIdle();requestSave();}}
+      b.lvl++;b.upg=null;celebrate(b.zone.x,b.zone.y-40);toast(BT[b.type].name+' rebuilt in '+STAGE[b.lvl-1]+': room for one more '+(b.type==='house'?'villager.':'worker.'),'good');assignIdle();requestSave();}}
   // clearing a free plot: stand in its small side ring for three seconds
   for(const id in G.B){const b=G.B[id];if(!b.p.choices||!b.type)continue;const c=clearSpot(b);
     if(hyp(P.x-c.x,P.y-c.y)<c.r){b.clr=(b.clr||0)+dt;if(b.clr>3)clearPlot(b);}else b.clr=0;}
@@ -1073,10 +1127,10 @@ function updZones(P,dt){
       for(let i=0;i<CHOICES.length;i++){const c=choiceSpot(b,i);if(hyp(P.x-c.x,P.y-c.y)>=c.r)continue;any=true;
         if(b.pick!==i){b.pick=i;b.dwell=0;}b.dwell+=dt;if(b.dwell>1.2){b.dwell=0;b.pick=null;chooseBuild(b,CHOICES[i]);}break;}
       if(!any){b.dwell=0;b.pick=null;}continue;}
-    if(!isUnlocked(b)||hyp(P.x-b.zone.x,P.y-b.zone.y)>=b.zone.r){b.dwell=0;b.dt=0;continue;}
+    const z2=b.p.zone2;if(!isUnlocked(b)||(hyp(P.x-b.zone.x,P.y-b.zone.y)>=b.zone.r&&!(z2&&hyp(P.x-z2.x,P.y-z2.y)<z2.r))){b.dwell=0;b.dt=0;continue;}
     b.dwell+=dt;
     if(b.dwell>DWELL){
-      const tx=b.type==='bridge'?(L.bridge.x0+1)*TILE:(b.p.x+b.p.w/2)*TILE,ty=b.type==='bridge'?TILE:(b.p.y+b.p.h*0.5)*TILE;
+      const tx=b.type==='bridge'?b.p.mid.x:b.type==='wall'?b.zone.x+50:(b.p.x+b.p.w/2)*TILE,ty=b.type==='bridge'?b.p.mid.y:b.type==='wall'?b.zone.y-20:(b.p.y+b.p.h*0.5)*TILE;
       if(donate(b,dt,true,tx,ty))finishBuilding(b);
     }
   }
@@ -1105,18 +1159,20 @@ function updPlayer(dt){
   const m=Math.min(1,m0);P.moving=m>0.1;
   if(P.moving){
     const road=L.road.has(tkey(Math.floor(P.x/TILE),Math.floor(P.y/TILE))),sp=165*(1+0.08*G.up.speed)*(road?1.12:1)*MOUNTS[G.mount].sp;
-    if(MOUNTS[G.mount].fly)moveFly(P,ix*sp*dt,iy*sp*dt,8);else moveCollide(P,ix*sp*dt,iy*sp*dt,8);P.walk+=dt*11*m;if(Math.abs(ix)>0.2)P.face=ix>0?1:-1;
+    if(MOUNTS[G.mount].fly)moveFly(P,ix*sp*dt,iy*sp*dt,8);else moveCollide(P,ix*sp*dt,iy*sp*dt,8);P.x=clamp(P.x,(WORLD.x0+1)*TILE,(WORLD.x1-1)*TILE);P.y=clamp(P.y,(WORLD.y0+1)*TILE,(WORLD.y1-1)*TILE);      // the world ends at the sea
+    P.walk+=dt*11*m;if(Math.abs(ix)>0.2)P.face=ix>0?1:-1;
   }
   P.atkCd-=dt;P.hitCd-=dt;P.swing-=dt;P.flash-=dt;if(P.invuln>0)P.invuln-=dt;
   if(G.time-P.lastHurt>5&&P.hp<maxHp())P.hp=Math.min(maxHp(),P.hp+dt*5);
   // enemies only take priority when they are an immediate threat (inside weapon range)
-  const wp=WEAPONS[G.weapon];let foe=null,fd=wp.range;for(const e of G.enemies){if(!isHostileNow(e))continue;const d=hyp(e.x-P.x,e.y-P.y);if(d<fd){fd=d;foe=e;}}
+  let wp=WEAPONS[G.weapon];if(wp.bolt&&G.faith<wp.faith)wp=WEAPONS[3];        // out of faith: back to the staff
+  let foe=null,fd=wp.range;for(const e of G.enemies){if(!isHostileNow(e))continue;const d=hyp(e.x-P.x,e.y-P.y);if(d<fd){fd=d;foe=e;}}
   P.foe=foe;
   if(foe){P.target=null;
     if(P.atkCd<=0){P.atkCd=wp.cd;P.swing=wp.bolt?0:0.18;P.swingA=Math.atan2(foe.y-12-P.y,foe.x-P.x);P.face=foe.x>P.x?1:-1;const dmg=wp.dmg+G.up.dmg*3+MOUNTS[G.mount].dmg;
-      if(wp.bolt){                                          // lightning: strikes from the sky and leaps to two more foes
-        const hit=[foe];for(const e of G.enemies){if(hit.length>=3)break;if(e!==foe&&isHostileNow(e)&&hyp(e.x-foe.x,e.y-foe.y)<100)hit.push(e);}
-        hit.forEach((e,i)=>{if(G.bolts.length<12)G.bolts.push({x:e.x,y:e.y-12,t:0,s:Math.random()*99,fx:i?hit[0].x:null,fy:i?hit[0].y-12:0});damageEnemy(e,i?Math.round(dmg*0.6):dmg,i?hit[0].x:P.x,i?hit[0].y:P.y,true);});
+      if(wp.bolt){G.faith-=wp.faith;                        // lightning: costs faith, strikes from the sky and leaps to one more foe
+        const hit=[foe];for(const e of G.enemies){if(hit.length>=2)break;if(e!==foe&&isHostileNow(e)&&hyp(e.x-foe.x,e.y-foe.y)<100)hit.push(e);}
+        hit.forEach((e,i)=>{if(G.bolts.length<12)G.bolts.push({x:e.x,y:e.y-12,t:0,s:Math.random()*99,fx:i?hit[0].x:null,fy:i?hit[0].y-12:0});damageEnemy(e,i?Math.round(dmg*0.5):dmg,i?hit[0].x:P.x,i?hit[0].y:P.y,true);});
       }else damageEnemy(foe,dmg,P.x,P.y,true);}}
   else harvest(P);
   updZones(P,dt);updPois(P,dt);
@@ -1126,6 +1182,7 @@ function updPlayer(dt){
 const MOUNTS=[{name:'On foot',sp:1,hp:0,dmg:0},{name:'Horse',sp:1.35,hp:0,dmg:0},{name:'Dire wolf',sp:1.5,hp:20,dmg:4},{name:'Bear',sp:1.42,hp:70,dmg:9},{name:'Young dragon',sp:1.8,hp:70,dmg:12,fly:true}];
 const MOUNT_COST=[{grain:25,wood:15},{bread:20,planks:15},{bread:35,planks:30,stone:30}];
 const SOLDIER_HP=80;
+const tough=()=>G.weapon*8+(4-shrinesLeft())*8;          // enemies grow as you do, so fights stay fights
 const shrinesLeft=()=>G.shrines.filter(s=>!s).length;
 function nearestShrine(x,y){let best=null,bd=1e18;for(const s of L.shrines){if(G.shrines[s.i])continue;const d=hyp(s.x-x,s.y-y);if(d<bd){bd=d;best=s;}}return best;}
 function hintAt(o,msg){if(G.time-(o.hintT||-9)>4){o.hintT=G.time;floatT(G.player.x,G.player.y-50,msg,'#ffe9a8');}}
@@ -1142,6 +1199,8 @@ function foeTarget(e,range){
 function hitTarget(t,d){if(t===G.player)hurtPlayer(d);else hurtGuard(t,d);}
 function updDragon(e,dt){
   const t=foeTarget(e,8*TILE);e.breath=(e.breath||0)-dt;if(e.fireT>0)e.fireT-=dt;
+  if(e.sum<2&&e.hp<e.max*(0.66-0.33*e.sum)){e.sum++;floatT(e.x,e.y-110,'The dragon calls its wraiths!','#e6d4ff');           // twice during the fight it calls for help
+    for(let k=0;k<4;k++){const a=k/4*TAU+0.5;spawnEnemy('ash',e.hx+Math.cos(a)*5*TILE,e.hy+Math.sin(a)*4*TILE,{wild:true,hx:e.hx,hy:e.hy,hp:130,max:130,dmg:12,sp:70,leash:14*TILE});}}
   if(t&&hyp(t.x-e.hx,t.y-e.hy)<e.leash){
     const d=hyp(t.x-e.x,t.y-e.y);e.face=t.x>e.x?1:-1;if(d>90)steer(e,t.x,t.y,e.sp,dt);
     if(e.breath<=0&&d<4.2*TILE){                           // fire breath: a cone that scorches everyone in front
@@ -1150,12 +1209,20 @@ function updDragon(e,dt){
       if(G.player.invuln<=0&&hit(G.player))hurtPlayer(e.dmg);
       for(const v of G.villagers)if(v.job&&v.job.role==='soldier'&&v.st!=='down'&&v.away&&hit(v))hurtGuard(v,e.dmg);
     }
-  }else{if(e.hp<e.max)e.hp=Math.min(e.max,e.hp+dt*25);if(hyp(e.x-e.hx,e.y-e.hy)>6)steer(e,e.hx,e.hy,e.sp,dt);}
+  }else{if(e.hp<e.max){e.hp=Math.min(e.max,e.hp+dt*40);if(e.hp>=e.max)e.sum=0;}if(hyp(e.x-e.hx,e.y-e.hy)>6)steer(e,e.hx,e.hy,e.sp,dt);}
 }
 function updWild(e,dt){
   if(e.kind==='dragon'){updDragon(e,dt);return;}
-  const leash=e.leash||8*TILE,t=foeTarget(e,5.5*TILE);
-  if(t&&hyp(t.x-e.hx,t.y-e.hy)<leash){const d=hyp(t.x-e.x,t.y-e.y);if(d>22)steer(e,t.x,t.y,e.sp,dt);if(d<28&&e.atkCd<=0){e.atkCd=1.2;e.lunge=0.2;hitTarget(t,e.dmg);}}
+  const leash=e.leash||8*TILE,t=foeTarget(e,e.aggro||5.5*TILE);
+  if(e.kind==='boar'){                                      // warthogs charge in a straight line: step aside or be trampled
+    e.cc=(e.cc||0)-dt;
+    if(e.ch>0){e.ch-=dt;if(t){const d=hyp(t.x-e.x,t.y-e.y)||1,nx=e.cx+(t.x-e.x)/d*dt*1.6,ny=e.cy+(t.y-e.y)/d*dt*1.6,m=hyp(nx,ny)||1;e.cx=nx/m;e.cy=ny/m;}moveCollide(e,e.cx*370*dt,e.cy*370*dt,7);e.moving=true;e.walk+=dt*18;e.face=e.cx>0?1:-1;
+      if(!e.hitDone){const v=foeTarget(e,32);if(v){e.hitDone=true;hitTarget(v,e.dmg);}}return;}
+    if(t&&hyp(t.x-e.hx,t.y-e.hy)<leash){const d=hyp(t.x-e.x,t.y-e.y)||1;e.face=t.x>e.x?1:-1;
+      if(e.cc<=0&&d<6*TILE){e.ch=0.95;e.cc=2;e.hitDone=false;e.cx=(t.x-e.x)/d;e.cy=(t.y-e.y)/d;e.lunge=0.3;}else if(d>3.5*TILE)steer(e,t.x,t.y,e.sp,dt);
+      return;}
+    if(e.hp<e.max)e.hp=Math.min(e.max,e.hp+dt*4);const a=G.time*0.5+e.id*2.1;steer(e,e.hx+Math.cos(a)*40,e.hy+Math.sin(a)*30,e.sp*0.4,dt);return;}
+  if(t&&hyp(t.x-e.hx,t.y-e.hy)<leash){const d=hyp(t.x-e.x,t.y-e.y);if(d>22)steer(e,t.x,t.y,e.sp*(e.roam&&d<120?1.35:1),dt);if(d<28&&e.atkCd<=0){e.atkCd=e.roam?1.3:1.2;e.lunge=0.2;hitTarget(t,e.dmg);}}
   else{if(e.hp<e.max)e.hp=Math.min(e.max,e.hp+dt*4);const a=G.time*0.9+e.id*2.1;steer(e,e.hx+Math.cos(a)*46,e.hy+Math.sin(a)*34,e.sp*0.55,dt);}
 }
 /* Soldiers: at home they defend like guards; once you leave the city they march with you and fight what you fight. */
@@ -1163,7 +1230,7 @@ function updSoldier(v,b,dt){
   const P=G.player;
   if(v.st==='down'){v.away=false;v.t-=dt;travel(v,b.zone.x,b.zone.y-8,dt,V_SPEED*1.4);if(v.t<=0){v.hp=SOLDIER_HP;v.st='idle';}return;}
   if(v.hp<SOLDIER_HP)v.hp=Math.min(SOLDIER_HP,v.hp+dt*3);
-  if(hyp(P.x-HOME.x,P.y-HOME.y)<=17*TILE){if(v.away){v.away=false;v.path=null;v.gx=NaN;}updGuard(v,b,dt);return;}
+  if(!G.armyFollow||hyp(P.x-HOME.x,P.y-HOME.y)<=17*TILE){if(v.away){v.away=false;v.path=null;v.gx=NaN;}updGuard(v,b,dt);return;}
   v.away=true;v.path=null;v.gx=NaN;
   const dP=hyp(P.x-v.x,P.y-v.y);
   if(dP<=9*TILE)v.lag=0;else v.lag=(v.lag||0)+dt;
@@ -1201,8 +1268,48 @@ function slayDragon(e){
   notice('The dragon is slain!','<p>With its last breath the Ashen One\'s power breaks. <b>Every withered acre of the world wakes at once</b>, and his wraiths are gone for good.</p><p>From the ashes of the lair a young dragon crawls out and bows its head to you. <b>You now ride it</b>: it is faster than any beast and flies straight over the river.</p><p>The land is whole. It is yours to wander for as long as you like.</p>');
   requestSave();
 }
+const citiesLeft=()=>G.cities.filter(c=>!c).length;
+function nearestCity(x,y){let best=null,bd=1e18;for(const c of L.cities){if(G.cities[c.i])continue;const d=hyp(c.x-x,c.y-y);if(d<bd){bd=d;best=c;}}return best;}
+function conquerCity(c){
+  G.cities[c.i]=true;c.dw=0;for(const e of G.enemies)if(e.city===c.i)e.dead=true;
+  G.wh.wood+=80;G.wh.stone+=80;G.wh.planks+=40;G.wh.bread+=40;celebrate(c.keep.x,c.keep.y-50);celebrate(c.x-80,c.y);celebrate(c.x+80,c.y-40);
+  const left=citiesLeft();
+  if(left)toast(c.name+" is yours! Its people now send tribute to your warehouse every minute, and you carried home 80 wood, 80 stone, 40 planks and 40 bread. Rustcloak cities left: "+left+".",'good');
+  else{G.factions.bandit.h=0;notice('The last Rustcloak city has fallen','<p>'+c.name+' flies your banner. With no city left, the Rustcloaks swear peace: <b>their raids are over</b>.</p><p>All three cities now send tribute of wood, stone and bread to your warehouse every minute.</p>');}
+  requestSave();
+}
+function manageCities(){
+  const P=G.player;if(G.ms<4)return;
+  tip('cities',"Word reaches you: now that you rule a city, the Rustcloaks have raised three walled cities of their own. Rustgate lies east, Greywatch in the far north-west and Ironhold in the south-east. Their raids grow larger until you conquer them: beat a city's garrison, then stand at its keep.");
+  for(const c of L.cities){
+    if(G.cities[c.i])continue;const d=hyp(P.x-c.x,P.y-c.y);let alive=0;for(const e of G.enemies)if(e.city===c.i&&!e.dead)alive++;
+    if(c.spawned){
+      if(d>55*TILE){for(const e of G.enemies)if(e.city===c.i)e.dead=true;c.spawned=false;}
+      else if(alive===0){c.spawned=false;G.cityClr[c.i]=G.time+120;toast('The garrison of '+c.name+' is beaten. Stand in the ring at the keep to take the city before reinforcements arrive.','good');}
+    }else if(d<34*TILE&&G.time>=G.cityClr[c.i]){
+      const t=tough(),hp=70+t;
+      for(let k=0;k<8;k++){const a=k/8*TAU+0.4;let x=c.x+Math.cos(a)*4*TILE,y=c.y+Math.sin(a)*3.4*TILE;if(bpx(x,y)){x=c.x;y=c.y+TILE;}
+        spawnEnemy('bandit',x,y,{wild:true,city:c.i,hx:c.x,hy:c.y,hp,max:hp,dmg:9+G.weapon,sp:72,leash:12*TILE,aggro:7*TILE});}
+      const ch=520+t*4;spawnEnemy('bandit',c.keep.x,c.keep.y,{wild:true,city:c.i,big:true,hx:c.x,hy:c.y,hp:ch,max:ch,dmg:16+G.weapon,sp:58,leash:12*TILE,aggro:7*TILE});
+      c.spawned=true;}
+  }
+  if(++G.tribT>=60){G.tribT=0;const n=3-citiesLeft();if(n){G.wh.wood+=5*n;G.wh.stone+=5*n;G.wh.bread+=3*n;}}       // tribute from conquered cities
+}
+function manageBeasts(){                                     // wolf packs and warthogs roam every forest beyond the city
+  const P=G.player;let n=0;
+  for(const e of G.enemies){if(!e.roam||e.dead)continue;if(hyp(e.x-P.x,e.y-P.y)>42*TILE)e.dead=true;else n++;}
+  if(n>=8||inCity(P.x,P.y)||hyp(P.x-HOME.x,P.y-HOME.y)<32*TILE||Math.random()<0.45)return;
+  const a=Math.random()*TAU,d=(13+Math.random()*6)*TILE,x=P.x+Math.cos(a)*d,y=P.y+Math.sin(a)*d,tx=Math.floor(x/TILE),ty=Math.floor(y/TILE);
+  if(bpx(x,y)||biomeAt(tx,ty)!==B_FOREST||hyp(x-HOME.x,y-HOME.y)<32*TILE)return;
+  for(const id in L.sites){const s=L.sites[id];if(hyp(tx-s.tx,ty-s.ty)<s.r+5)return;}
+  const boar=Math.random()<0.4,cnt=boar?1+Math.floor(Math.random()*2):3+Math.floor(Math.random()*2),t=tough();
+  for(let k=0;k<cnt;k++){const px=x+k*30,py=y+k*18;if(bpx(px,py))continue;
+    if(boar)spawnEnemy('boar',px,py,{wild:true,roam:true,hx:x,hy:y,hp:150+t*2,max:150+t*2,dmg:18+G.weapon,sp:120,leash:20*TILE,aggro:11*TILE});
+    else spawnEnemy('wolf',px,py,{wild:true,roam:true,hx:x,hy:y,hp:(k?62:120)+t,max:(k?62:120)+t,dmg:(k?4:7)+Math.floor(G.weapon/2),sp:k?182:170,leash:30*TILE,aggro:22*TILE,alpha:!k});}       // the first of each pack is its alpha
+  tip('beasts','Wolf packs and warthogs roam the forests beyond the city. Wolves hunt in packs behind a big alpha and outrun you on foot; warthogs charge hard and often, so keep stepping aside. A mount and soldiers make the wilds much safer.');
+}
 function manageEndgame(){
-  const P=G.player,F=G.factions;
+  const P=G.player,F=G.factions;manageBeasts();manageCities();
   if(!F.ash.disc&&G.ms>=3)meetAsh();
   const done=4-shrinesLeft();
   for(const s of L.shrines){
@@ -1211,14 +1318,17 @@ function manageEndgame(){
       if(d>55*TILE){for(const e of G.enemies)if(e.shrine===s.i)e.dead=true;s.spawned=false;}                       // dormant when far away
       else if(alive===0){s.spawned=false;G.shrineClr[s.i]=G.time+100;toast('The wraiths are gone for now. Stand at the obelisk to cleanse the shrine before they return.','good');}
     }else if(d<34*TILE&&G.time>=G.shrineClr[s.i]){
-      for(let k=0;k<5+done;k++){const a=k/(5+done)*TAU,x=s.x+Math.cos(a)*3.2*TILE,y=s.y+Math.sin(a)*2.6*TILE;
-        spawnEnemy('ash',x,y,{wild:true,shrine:s.i,hx:s.x,hy:s.y,hp:55+15*done,max:55+15*done,dmg:7+done,sp:66,leash:10*TILE});}
+      const n=6+done,hp=70+30*done+G.weapon*10;
+      for(let k=0;k<n;k++){const a=k/n*TAU,x=s.x+Math.cos(a)*3.2*TILE,y=s.y+Math.sin(a)*2.6*TILE;
+        spawnEnemy('ash',x,y,{wild:true,shrine:s.i,hx:s.x,hy:s.y,hp,max:hp,dmg:8+2*done,sp:68,leash:10*TILE});}
+      const wh=420+220*done+G.weapon*40;                    // each shrine has a warden
+      spawnEnemy('ash',s.x,s.y-50,{wild:true,shrine:s.i,big:true,hx:s.x,hy:s.y,hp:wh,max:wh,dmg:14+3*done,sp:54,leash:10*TILE});
       s.spawned=true;}
   }
   if(!G.dragonDead){
     const d=hyp(P.x-L.lair.x,P.y-L.lair.y),dr=G.enemies.find(e=>e.kind==='dragon'&&!e.dead);
     if(!G.lairSeen&&d<18*TILE){G.lairSeen=true;G.found++;toast(shrinesLeft()?'The Ashen Peak. A dragon sleeps here behind a shield that only cleansing every shrine will break.':'The Ashen Peak. The dragon is no longer shielded.','warn');}
-    if(d<38*TILE&&!dr)spawnEnemy('dragon',L.lair.x,L.lair.y,{wild:true,boss:true,hx:L.lair.x,hy:L.lair.y,hp:2600,max:2600,dmg:18,sp:50,leash:13*TILE});
+    if(d<38*TILE&&!dr)spawnEnemy('dragon',L.lair.x,L.lair.y,{wild:true,boss:true,hx:L.lair.x,hy:L.lair.y,hp:3800,max:3800,dmg:22,sp:52,sum:0,leash:13*TILE});
   }
 }
 function updCritters(dt){                                    // deer and rabbits return to land you have woken
@@ -1250,6 +1360,23 @@ function updEndgame(dt){
       else{s.dw=(s.dw||0)+dt;if(s.dw>=4){if(G.faith<40){s.dw=4;hintAt(s,'Needs 40 faith ('+Math.floor(G.faith)+')');}else cleanseShrine(s);}}
     }else s.dw=0;
   }
+  if(G.B.wall.built&&G.raid.state==='active'){               // every gate is a small tower during a raid
+    G.gateCd=(G.gateCd||0)-dt;if(G.gateCd<=0){G.gateCd=0.5;
+      for(const g of L.gates){const gx=(g.x+0.5)*TILE,gy=(g.y+0.5)*TILE;let best=null,bd=7.5*TILE;for(const e of G.enemies){if(!e.raid||e.dead)continue;const d=hyp(e.x-gx,e.y-gy);if(d<bd){bd=d;best=e;}}
+        if(best&&G.shots.length<20)G.shots.push({x:gx,y:gy-40,e:best,dmg:8,a:0});}}}
+  {const bk=G.B.barracks;                                  // stand at the barracks door to tell the soldiers to stay home or to follow
+    if(bk.built&&hyp(P.x-bk.zone.x,P.y-bk.zone.y)<bk.zone.r){if(bk.armed!==false){bk.tg=(bk.tg||0)+dt;if(bk.tg>1.5){G.armyFollow=!G.armyFollow;bk.armed=false;bk.tg=0;
+      toast(G.armyFollow?'Your soldiers will march with you again when you leave the city.':'Your soldiers will stay and guard the city.','info');requestSave();}}}
+    else{bk.armed=true;bk.tg=0;}}
+  if(G.ms>=4)for(const c of L.cities){                       // enemy cities: discover, then capture at the keep
+    if(G.cities[c.i])continue;const F=G.factions.bandit;
+    if(!G.citySeen[c.i]&&hyp(P.x-c.x,P.y-c.y)<17*TILE){G.citySeen[c.i]=true;G.found++;if(!F.disc){F.disc=true;F.h=80;}
+      toast('The Rustcloak city of '+c.name+'. Defeat its garrison, then stand in the ring at the keep for five seconds to conquer it.','warn');}
+    if(hyp(P.x-c.keep.x,P.y-c.keep.y)<c.keep.r){
+      if(G.enemies.some(e=>e.city===c.i&&!e.dead)){c.dw=0;hintAt(c,'Defeat the garrison first');}
+      else if(!c.spawned&&G.time<G.cityClr[c.i]){c.dw=(c.dw||0)+dt;if(c.dw>=5)conquerCity(c);}
+      else c.dw=0;
+    }else c.dw=0;}
   G.endT-=dt;if(G.endT<=0){G.endT=1;manageEndgame();}
   updCritters(dt);
 }
@@ -1356,28 +1483,83 @@ function drawNodeBody(n){
     fs(ice?'#f0f9fd':'#d5dbe1');ell(x-1*s,y-12*s,3*s,1.6*s);
   }
 }
+let HS=3;                                                    // building stage being drawn: 1 tent, 2 logs, 3 mud brick, 4 stone
 function hut(x,y,w,h,wall,roof,roofHi,door){
-  shadow(x+w/2,y+h-1,w*0.56,7);
-  fs(wall);rr(x+4,y+h*0.3,w-8,h*0.7-2,5);
+  const st=HS,cx=x+w/2;
+  shadow(cx,y+h-1,w*0.56,7);
+  if(st<=1){                                                 // a ridge tent of pale cloth
+    const ry=y-h*0.12;
+    C.strokeStyle='rgba(90,70,45,0.6)';C.lineWidth=1;C.beginPath();C.moveTo(x+w*0.2,ry);C.lineTo(x-5,y+h-1);C.moveTo(x+w*0.8,ry);C.lineTo(x+w+5,y+h-1);C.stroke();
+    fs('#6b4a34');C.fillRect(x-6,y+h-4,2,4);C.fillRect(x+w+4,y+h-4,2,4);C.fillRect(x+w*0.2-1,ry-7,2.5,9);C.fillRect(x+w*0.8-1.5,ry-7,2.5,9);
+    fs('#cdbf9b');poly([x+3,y+h-2,x+w*0.2,ry,x+w*0.8,ry,x+w-3,y+h-2]);
+    fs('#ece1c2');poly([x+w*0.2,ry,x+w*0.8,ry,x+w*0.74,y+h-2,x+w*0.26,y+h-2]);
+    C.strokeStyle='rgba(120,95,60,0.3)';C.lineWidth=1;C.beginPath();for(const f of [0.38,0.62]){C.moveTo(x+w*(0.2+0.6*f),ry);C.lineTo(x+w*(0.26+0.48*f),y+h-2);}C.stroke();
+    fs(roof);poly([x+w*0.2,ry,x+w*0.8,ry,x+w*0.815,ry+5,x+w*0.185,ry+5]);
+    fs('rgba(60,40,20,0.12)');C.fillRect(x+5,y+h-6,w-10,4);
+    fs('#4a3828');poly([cx-8,y+h-2,cx,y+h-27,cx+8,y+h-2]);fs('#d8cba6');poly([cx-8,y+h-2,cx,y+h-27,cx-3,y+h-2]);
+    return;
+  }
+  const top=st>=4?h*0.28:0,wy=y+h*0.3-top,wh=h*0.7-2+top;
+  fs(st===2?'#a8703d':st===3?'#d8ad7c':'#c6cbd1');rr(x+4,wy,w-8,wh,st===2?3:5);
+  C.save();C.beginPath();C.rect(x+4,wy,w-8,wh);C.clip();
+  if(st===2){fs('rgba(70,40,20,0.3)');for(let j=wy+5;j<y+h;j+=7)C.fillRect(x+4,j,w-8,1.5);}
+  else{fs(st===3?'rgba(120,70,40,0.22)':'rgba(70,80,95,0.25)');const bh=st===3?6:8,bw=st===3?12:16;let r=0;for(let j=wy+bh;j<y+h+bh;j+=bh,r++){C.fillRect(x+4,j,w-8,1);for(let i=x+4+(r%2)*bw/2;i<x+w-4;i+=bw)C.fillRect(i,j-bh,1,bh);}}
+  C.restore();
+  if(st===2)for(let j=wy+3.5;j<y+h-3;j+=7){fs('#8a5a30');circ(x+4.5,j,3.2);circ(x+w-4.5,j,3.2);fs('#d9a868');circ(x+4.5,j,1.6);circ(x+w-4.5,j,1.6);}
+  if(st>=4){fs('#e6eaed');for(let j=wy+12;j<y+h-6;j+=12){C.fillRect(x+4,j,5,6);C.fillRect(x+w-9,j,5,6);}
+    for(const f of [0.3,0.7]){fs('#5b4636');rr(x+w*f-4.5,y+h*0.2,9,12,4.5);fs('#ffe9a3');rr(x+w*f-3,y+h*0.2+2,6,9,3);}}
   fs('rgba(60,40,20,0.1)');rr(x+4,y+h-10,w-8,8,4);
-  C.lineJoin='round';C.lineWidth=6;C.strokeStyle=roof;fs(roof);
-  C.beginPath();C.moveTo(x,y+h*0.4);C.lineTo(x+w*0.2,y-h*0.2);C.lineTo(x+w*0.8,y-h*0.2);C.lineTo(x+w,y+h*0.4);C.closePath();C.fill();C.stroke();
-  fs(roofHi);poly([x+w*0.2,y-h*0.2,x+w*0.8,y-h*0.2,x+w*0.85,y-h*0.04,x+w*0.15,y-h*0.04]);
-  if(door!==false){fs('#6b4a34');rr(x+w/2-6,y+h-21,12,19,4);fs('#e9c46a');circ(x+w/2+3,y+h-11,1.2);}
+  const rc=st===2?'#c2a35a':roof,rh=st===2?'#d8be7c':roofHi,ry=y-top;
+  C.lineJoin='round';C.lineWidth=6;C.strokeStyle=rc;fs(rc);
+  C.beginPath();C.moveTo(x,ry+h*0.4);C.lineTo(x+w*0.2,ry-h*0.2);C.lineTo(x+w*0.8,ry-h*0.2);C.lineTo(x+w,ry+h*0.4);C.closePath();C.fill();C.stroke();
+  fs(rh);poly([x+w*0.2,ry-h*0.2,x+w*0.8,ry-h*0.2,x+w*0.85,ry-h*0.04,x+w*0.15,ry-h*0.04]);
+  if(st===2){fs(roof);rr(x+w*0.2-2,ry-h*0.2-3,w*0.6+4,5,2);C.strokeStyle='rgba(120,90,40,0.35)';C.lineWidth=1;C.beginPath();for(let i=1;i<7;i++){C.moveTo(x+w*(0.15+i*0.1),ry-h*0.02);C.lineTo(x+w*(0.08+i*0.12),ry+h*0.36);}C.stroke();}
+  if(door!==false){if(st>=4){fs('#e6eaed');rr(cx-9,y+h-27,18,26,8);}fs('#6b4a34');rr(cx-6,y+h-(st>=4?24:21),12,st>=4?22:19,st>=4?6:4);fs('#e9c46a');circ(cx+3,y+h-11,1.2);}
 }
-function win(x,y){fs('#5b4636');rr(x-6,y-6,12,12,2);fs('#ffe9a3');C.fillRect(x-4,y-4,8,8);fs('#5b4636');C.fillRect(x-0.5,y-4,1,8);C.fillRect(x-4,y-0.5,8,1);}
+function win(x,y){if(HS<2)return;fs('#5b4636');rr(x-6,y-6,12,12,2);fs('#ffe9a3');C.fillRect(x-4,y-4,8,8);fs('#5b4636');C.fillRect(x-0.5,y-4,1,8);C.fillRect(x-4,y-0.5,8,1);}
 function flag(x,y,col,len){const t=G.time;fs('#6b4a34');C.fillRect(x-1,y-len,2,len);fs(col);C.beginPath();C.moveTo(x+1,y-len);for(let i=0;i<=4;i++)C.lineTo(x+1+i*4,y-len+Math.sin(t*4+i)*1.5);for(let i=4;i>=0;i--)C.lineTo(x+1+i*4,y-len+9+Math.sin(t*4+i+1)*1.5);C.closePath();C.fill();}
 function logPile(x,y){for(const [dx,dy] of [[0,0],[11,0],[5.5,-8]]){fs('#8a5a30');circ(x+dx,y+dy,5.5);fs('#d9a868');circ(x+dx,y+dy,3);fs('#b98548');circ(x+dx,y+dy,1.2);}}
 function stonePile(x,y){fs('#8d959e');rr(x,y-8,12,9,2);rr(x+10,y-7,11,8,2);fs('#b4bbc3');rr(x+5,y-15,12,8,2);}
 const ROOFS=[['#c8553d','#de7a5e'],['#d08a3a','#e6aa5e'],['#a85a6e','#c57c8e'],['#7c6aa8','#9c8bc4'],['#4f8f8a','#74b0aa']];
 function drawTower(cx,y,h,roof,tall){
-  const x=cx-32;shadow(cx,y+h-1,30,7);
-  fs('#a7adb3');rr(x+12,y-tall+16,40,h+tall-18,5);fs('#8d959e');for(let i=0;i<4;i++)C.fillRect(x+14+(i%2)*14,y-tall+30+i*14,16,2);
-  fs('#3c3440');rr(cx-3,y+h-46,6,12,2);
-  fs('#b98a5e');rr(x+4,y-tall+2,56,18,4);fs('#8a6240');for(let i=0;i<5;i++)C.fillRect(x+7+i*12,y-tall+4,3,14);
-  C.lineJoin='round';C.lineWidth=5;fs(roof);C.strokeStyle=roof;C.beginPath();C.moveTo(x+2,y-tall+2);C.lineTo(cx,y-tall-24);C.lineTo(x+62,y-tall+2);C.closePath();C.fill();C.stroke();
-  flag(cx,y-tall-22,'#ffd166',16);
-  fs('#6b4a34');rr(cx-6,y+h-20,12,18,4);
+  const st=HS;if(st>=4)tall+=12;
+  const x=cx-32,body=st<=2?'#a8703d':st===3?'#d0a678':'#a7adb3',line=st<=2?'#7a5030':st===3?'#b08458':'#8d959e';shadow(cx,y+h-1,30,7);
+  if(st<=1){fs(body);C.fillRect(x+13,y-tall+16,4,h+tall-18);C.fillRect(x+47,y-tall+16,4,h+tall-18);                // a lookout on stilts
+    C.strokeStyle=line;C.lineWidth=2.5;C.beginPath();C.moveTo(x+15,y-tall+26);C.lineTo(x+49,y+h-6);C.moveTo(x+49,y-tall+26);C.lineTo(x+15,y+h-6);C.stroke();
+    fs(line);C.fillRect(cx-5,y-tall+18,2,h+tall-20);C.fillRect(cx+3,y-tall+18,2,h+tall-20);for(let j=y-tall+26;j<y+h-4;j+=9)C.fillRect(cx-5,j,10,2);}
+  else{fs(body);rr(x+12,y-tall+16,40,h+tall-18,5);fs(line);
+    if(st===2)for(let j=y-tall+24;j<y+h-4;j+=7)C.fillRect(x+12,j,40,1.5);else for(let i=0;i<4+(st>=4?1:0);i++)C.fillRect(x+14+(i%2)*14,y-tall+30+i*14,16,2);
+    fs('#3c3440');rr(cx-3,y+h-46,6,12,2);fs('#6b4a34');rr(cx-6,y+h-20,12,18,4);}
+  if(st>=4){fs('#c6cbd1');rr(x+4,y-tall+4,56,16,3);for(let i=0;i<5;i++)C.fillRect(x+5+i*12,y-tall-3,7,8);fs('#8d959e');C.fillRect(x+4,y-tall+16,56,2);}
+  else{fs('#b98a5e');rr(x+4,y-tall+2,56,18,4);fs('#8a6240');for(let i=0;i<5;i++)C.fillRect(x+7+i*12,y-tall+4,3,14);}
+  if(st>=2){const rc=st===2?'#c2a35a':roof;C.lineJoin='round';C.lineWidth=5;fs(rc);C.strokeStyle=rc;C.beginPath();C.moveTo(x+(st>=4?10:2),y-tall+(st>=4?-4:2));C.lineTo(cx,y-tall-(st>=4?32:24));C.lineTo(x+(st>=4?54:62),y-tall+(st>=4?-4:2));C.closePath();C.fill();C.stroke();}
+  flag(cx,y-tall-(st<=1?-2:st>=4?30:22),'#ffd166',16);
+}
+function drawCastle(x,y,w,h){                               // curtain walls, four round towers, a gatehouse and a tall keep
+  const cx=x+w/2,by=y+h-3,S='#b9bfc6',D='#959da6',Hi='#d6dbe0',t=G.time;
+  const cren=(x0,yy,ww,col)=>{fs(col);for(let i=x0;i<x0+ww-5;i+=11)C.fillRect(i,yy-6,7,7);};
+  const blocks=(x0,y0,ww,hh)=>{fs('rgba(70,80,95,0.22)');let r=0;for(let j=y0+9;j<y0+hh;j+=9,r++){C.fillRect(x0,j,ww,1);for(let i=x0+(r%2)*9+6;i<x0+ww-2;i+=18)C.fillRect(i,j-9,1,9);}};
+  const tw=(tx,b,r,ht,rc,fl)=>{fs(S);rr(tx-r,b-ht,2*r,ht,4);blocks(tx-r,b-ht,2*r,ht);fs('rgba(255,255,255,0.18)');C.fillRect(tx-r,b-ht,5,ht-3);fs('rgba(40,50,60,0.14)');C.fillRect(tx+r-6,b-ht,6,ht-3);
+    fs(Hi);rr(tx-r-3,b-ht-4,2*r+6,10,2);cren(tx-r-3,b-ht-4,2*r+8,Hi);fs('#3c3440');rr(tx-2,b-ht+18,4,12,2);if(ht>70)rr(tx-2,b-ht+44,4,12,2);
+    fs(rc);poly([tx-r+1,b-ht-9,tx,b-ht-9-r*1.9,tx+r-1,b-ht-9]);fs('rgba(255,255,255,0.2)');poly([tx-r+1,b-ht-9,tx,b-ht-9-r*1.9,tx-r*0.25,b-ht-9]);
+    if(fl)flag(tx,b-ht-9-r*1.9+2,fl,14);};
+  shadow(cx,by+1,w*0.54,12);
+  fs(D);C.fillRect(x+24,by-104,w-48,60);cren(x+26,by-104,w-48,D);                                          // far wall
+  tw(x+26,by-34,15,84,'#4a6fa8');tw(x+w-26,by-34,15,84,'#4a6fa8');
+  fs('#c9b48a');C.fillRect(x+20,by-52,w-40,44);                                                             // the yard
+  fs(S);rr(cx-36,by-158,72,128,4);blocks(cx-36,by-158,72,128);fs('rgba(255,255,255,0.18)');C.fillRect(cx-36,by-156,6,124);       // the keep
+  fs(Hi);rr(cx-40,by-164,80,12,2);cren(cx-40,by-164,82,Hi);
+  fs('#b3362e');poly([cx-30,by-170,cx,by-204,cx+30,by-170]);fs('#cf5a4c');poly([cx-30,by-170,cx,by-204,cx-8,by-170]);flag(cx,by-202,'#ffd166',18);
+  for(const [dx,dy] of [[-18,-138],[0,-138],[18,-138],[-18,-108],[18,-108]]){fs('#5b4636');rr(cx+dx-4,by+dy,8,13,4);fs('rgba(255,233,163,'+(0.75+0.2*Math.sin(t*2+dx))+')');rr(cx+dx-2.5,by+dy+2,5,10,2.5);}
+  fs('#8a3b3b');C.fillRect(cx-3,by-112,6,34);fs('#ffd166');poly([cx-3,by-78,cx,by-72,cx+3,by-78]);                                  // a long banner
+  fs(S);C.fillRect(x+14,by-46,w-28,46);blocks(x+14,by-46,w-28,46);fs(Hi);C.fillRect(x+14,by-49,w-28,5);cren(x+16,by-49,w-30,Hi);     // near wall
+  fs(S);rr(cx-27,by-76,54,76,3);blocks(cx-27,by-76,54,76);fs(Hi);rr(cx-30,by-81,60,10,2);cren(cx-30,by-81,62,Hi);                    // gatehouse
+  fs('#3a2c28');C.beginPath();C.moveTo(cx-13,by);C.lineTo(cx-13,by-24);C.arc(cx,by-24,13,Math.PI,0);C.lineTo(cx+13,by);C.closePath();C.fill();
+  C.strokeStyle='#8d959e';C.lineWidth=1.5;C.beginPath();for(let i=-9;i<=9;i+=6){C.moveTo(cx+i,by-34);C.lineTo(cx+i,by-12);}C.moveTo(cx-12,by-22);C.lineTo(cx+12,by-22);C.stroke();
+  fs('#e6eaed');C.beginPath();C.arc(cx,by-24,15,Math.PI,0);C.arc(cx,by-24,12.5,0,Math.PI,true);C.closePath();C.fill();
+  for(const dx of [-17,17]){fs('#5b4636');rr(cx+dx-3,by-64,6,11,3);fs('#ffe9a3');rr(cx+dx-1.8,by-62,3.6,8,1.8);}
+  tw(x+17,by,17,96,'#b3362e','#4a6fa8');tw(x+w-17,by,17,96,'#b3362e','#4a6fa8');
+  fs('#7a5a3a');C.fillRect(cx-22,by-2,3,-14);C.fillRect(cx+19,by-2,3,-14);fs('rgba(255,224,138,'+(0.55+0.2*Math.sin(t*5))+')');circ(cx-20.5,by-18,4);circ(cx+20.5,by-18,4);fs('#ff9f43');circ(cx-20.5,by-17,2.2);circ(cx+20.5,by-17,2.2);
 }
 function drawPlot(b){
   const p=b.p,x=p.x*TILE,y=p.y*TILE,w=p.w*TILE,h=p.h*TILE,t=G.time;
@@ -1394,20 +1576,21 @@ function drawPlot(b){
     needBubble(x+w/2,y-18-(h+12)*pr*0.5,b.cost,b.paid,BT[b.type].name);
     return;
   }
-  const cx=x+w/2;
+  const cx=x+w/2,top=b.lvl>=4?h*0.28:0;HS=b.lvl;
   switch(b.type){
-  case 'house':{const r=ROOFS[(((p.x*7+p.y*13)%5)+5)%5];fs('#9b6a52');C.fillRect(x+w*0.66,y-h*0.42,9,18);hut(x,y,w,h,'#f3e4c6',r[0],r[1]);win(x+22,y+h-22);win(x+w-22,y+h-22);
-    if(G.ms>=1){fs('#6a9a4a');rr(x+14,y+h-13,16,4,2);rr(x+w-30,y+h-13,16,4,2);fs('#f7a8b8');circ(x+18,y+h-14,2);circ(x+w-18,y+h-14,2);fs('#ffd166');circ(x+25,y+h-14,2);circ(x+w-25,y+h-14,2);}break;}
-  case 'warehouse':hut(x,y,w,h,'#c99564','#7a5b46','#94735a',false);fs('#7a5438');rr(cx-17,y+h-36,34,34,4);fs('#5e3f2a');C.fillRect(cx-0.5,y+h-36,1.5,34);fs('#e9c46a');circ(cx-4,y+h-18,1.4);circ(cx+4,y+h-18,1.4);
+  case 'castle':drawCastle(x,y,w,h);break;
+  case 'house':{const r=ROOFS[(((p.x*7+p.y*13)%5)+5)%5];if(HS>=2){fs(HS>=4?'#aab0b7':'#9b6a52');C.fillRect(x+w*0.66,y-h*0.42-top,9,18);}hut(x,y,w,h,'#f3e4c6',r[0],r[1]);win(x+22,y+h-22);win(x+w-22,y+h-22);
+    if(HS>=3){fs('#6a9a4a');rr(x+14,y+h-13,16,4,2);rr(x+w-30,y+h-13,16,4,2);fs('#f7a8b8');circ(x+18,y+h-14,2);circ(x+w-18,y+h-14,2);fs('#ffd166');circ(x+25,y+h-14,2);circ(x+w-25,y+h-14,2);}break;}
+  case 'warehouse':hut(x,y,w,h,'#c99564','#7a5b46','#94735a',false);if(HS>=2){fs('#7a5438');rr(cx-17,y+h-36,34,34,4);fs('#5e3f2a');C.fillRect(cx-0.5,y+h-36,1.5,34);fs('#e9c46a');circ(cx-4,y+h-18,1.4);circ(cx+4,y+h-18,1.4);}
     fs('#b98548');rr(x+w-30,y+h-18,16,16,2);fs('#9a6c38');C.fillRect(x+w-30,y+h-11,16,2);
     if(G.wh.wood>0)logPile(x+10,y+h-4);if(G.wh.stone>0)stonePile(x+w-52,y+h-1);break;
   case 'lumber':hut(x,y,w,h,'#b98a5e','#5d8a4e','#79a868');logPile(x+10,y+h-4);fs('#8a6240');ell(x+w-16,y+h-5,6,4);fs('#c9a074');ell(x+w-16,y+h-7,5,3);fs('#6b4a34');C.fillRect(x+w-16,y+h-20,2,13);fs('#cfd6dc');rr(x+w-21,y+h-22,8,5,1.5);break;
   case 'quarry':hut(x,y,w,h,'#aeb4ba','#6f7780','#8b939c');stonePile(x+6,y+h-1);fs('#c5ccd3');rr(x+w-24,y+h-12,14,11,2);fs('#6b4a34');C.save();C.translate(x+w-30,y+h-8);C.rotate(-0.5);C.fillRect(-1,-14,2,14);fs('#8d959e');rr(-7,-16,14,4,2);C.restore();break;
-  case 'farm':hut(x,y,w,h,'#c0564a','#7d4a3a','#9a6452',false);fs('#f3e4c6');rr(cx-9,y+h-24,18,22,3);C.strokeStyle='#c0564a';C.lineWidth=2;C.beginPath();C.moveTo(cx-7,y+h-22);C.lineTo(cx+7,y+h-4);C.moveTo(cx+7,y+h-22);C.lineTo(cx-7,y+h-4);C.stroke();
+  case 'farm':hut(x,y,w,h,'#c0564a','#7d4a3a','#9a6452',false);if(HS>=2){fs('#f3e4c6');rr(cx-9,y+h-24,18,22,3);C.strokeStyle='#c0564a';C.lineWidth=2;C.beginPath();C.moveTo(cx-7,y+h-22);C.lineTo(cx+7,y+h-4);C.moveTo(cx+7,y+h-22);C.lineTo(cx-7,y+h-4);C.stroke();}
     fs('#e6c34c');circ(x+14,y+h-7,7);C.strokeStyle='#c9a53a';C.lineWidth=1.5;C.beginPath();C.arc(x+14,y+h-7,3.5,0,TAU);C.stroke();break;
   case 'sawmill':{hut(x,y,w,h,'#d9a066','#6b7c8c','#8798a8');fs('#e2b072');for(let i=0;i<3;i++)rr(x+6,y+h-7-i*5,22,4,1);
     const bx=x+w-18,by=y+h-15,a=b.active>0?t*9:0.3;fs('#cfd6dc');circ(bx,by,10);fs('#aab2ba');for(let i=0;i<8;i++){const an=a+i*TAU/8;poly([bx+Math.cos(an)*9,by+Math.sin(an)*9,bx+Math.cos(an+0.25)*13,by+Math.sin(an+0.25)*13,bx+Math.cos(an+0.5)*9,by+Math.sin(an+0.5)*9]);}fs('#6b7c8c');circ(bx,by,3);break;}
-  case 'bakery':fs('#9b6a52');C.fillRect(x+w*0.2,y-h*0.42,10,18);hut(x,y,w,h,'#f6ddb6','#b0603f','#cb8060');win(x+w-24,y+h-22);
+  case 'bakery':if(HS>=2){fs('#9b6a52');C.fillRect(x+w*0.2,y-h*0.42-top,10,18);}hut(x,y,w,h,'#f6ddb6','#b0603f','#cb8060');win(x+w-24,y+h-22);
     for(let i=0;i<4;i++){fs(i%2?'#fff6e6':'#e07a5f');C.fillRect(x+w-36+i*6,y+h-33,6,6);}fs('#c8843f');ell(x+18,y+h-9,7,4.5);fs('#e8b06a');ell(x+17,y+h-10.5,4,1.6);break;
   case 'barracks':hut(x,y,w,h,'#bfae93','#8a3b3b','#a85555');flag(x+10,y+6,'#b3362e',28);fs('#6b4a34');C.fillRect(x+w-22,y+h-30,2,28);C.fillRect(x+w-14,y+h-30,2,28);fs('#cfd6dc');poly([x+w-23,y+h-30,x+w-19,y+h-30,x+w-21,y+h-37]);poly([x+w-15,y+h-30,x+w-11,y+h-30,x+w-13,y+h-37]);break;
   case 'tower':drawTower(cx,y,h,'#c8553d',40);break;
@@ -1419,7 +1602,7 @@ function drawPlot(b){
     for(let i=0;i<10;i++){const a=i/10*TAU,fx=cx+Math.cos(a)*(w*0.36),fy=y+h/2+2+Math.sin(a)*(h*0.3);fs('#5d9a48');circ(fx,fy,3.5);fs(['#f7a8b8','#ffd166','#fff6d8','#c9b6f2','#ef8354'][i%5]);circ(fx,fy-2+Math.sin(t*2+i)*0.6,2.6);}
     fs('#c9a074');for(let i=0;i<=w/16;i++)C.fillRect(x+3+i*((w-8)/(w/16)),y+h-10,2,9);break;
   }
-  for(let i=1;i<b.lvl;i++){fs('#3a2a20');circ(cx-5+(i-1)*10+(b.lvl===2?5:0),y+h-27,4);fs('#ffd166');circ(cx-5+(i-1)*10+(b.lvl===2?5:0),y+h-27,2.8);}       // level pips over the door
+  HS=3;
   if(b.type==='house'&&G.villagers.length<popCap()&&hyp(G.player.x-b.zone.x,G.player.y-b.zone.y)<3.5*TILE)label('Stand in the ring: new villager · '+lifeCost()+' faith',cx,y-h*0.3-14,10,'#fff3c4');
   if(PILE_RES[b.type]&&b.pile>0){                              // the stack waiting to be hauled
     const r=PILE_RES[b.type],px=b.zone.x+16,py=b.zone.y-14,n=Math.min(9,Math.ceil(b.pile/4));
@@ -1437,15 +1620,17 @@ function drawFields(b){
     for(let i=0;i<3;i++)for(let j=0;j<2;j++){const px=x+8+i*8,py=y+11+j*10;C.fillRect(px-1,py-2-g*8,2,2+g*8);if(g>0.75)ell(px,py-g*8-3,2,3);}
   }
 }
-function drawBridge(){
-  const b=G.B.bridge,x0=L.bridge.x0*TILE-8,x1=(L.bridge.x1+1)*TILE+8,y=-2,h=2*TILE+4,w=x1-x0;
-  let tot=0,paid=0;for(const r in b.cost){tot+=b.cost[r];paid+=Math.min(b.cost[r],b.paid[r]||0);}const pr=b.built?1:paid/tot;
-  fs('#7a5a3a');for(let i=0;i<=4;i++){const px=x0+i*(w/4);C.fillRect(px-3,y-6,6,10);C.fillRect(px-3,y+h-4,6,10);}
+function drawBridge(b){
+  const d=b.p.deck,h=2*TILE+4,w=d.len;let tot=0,paid=0;for(const r in b.cost){tot+=b.cost[r];paid+=Math.min(b.cost[r],b.paid[r]||0);}const pr=b.built?1:paid/tot;
+  C.save();if(d.vert){C.translate(d.x+h,d.y);C.rotate(Math.PI/2);}else C.translate(d.x,d.y);            // drawn along its length, turned for the east-west river
+  fs('#7a5a3a');for(let i=0;i<=4;i++){const px=i*(w/4);C.fillRect(px-3,-6,6,10);C.fillRect(px-3,h-4,6,10);}
   const span=b.built?w:Math.max(26,w*pr*0.9);
-  fs('#c99564');C.fillRect(x0,y,span,h);fs('#b07f50');for(let px=x0+8;px<x0+span;px+=10)C.fillRect(px,y,1.5,h);
-  fs('#8a5a30');C.fillRect(x0,y-2,span,4);C.fillRect(x0,y+h-2,span,4);
-  if(!b.built){fs('#c99564');C.fillRect(x1-22,y,22,h);fs('#8a5a30');C.fillRect(x1-22,y-2,22,4);C.fillRect(x1-22,y+h-2,22,4);
-    if(isUnlocked(b))needBubble(b.zone.x,b.zone.y-44,b.cost,b.paid,'Old Bridge');else label('Old Bridge — unlocks at Village',b.zone.x-10,b.zone.y-40,10,'#f3e7c9');}
+  fs('#c99564');C.fillRect(0,0,span,h);fs('#b07f50');for(let px=8;px<span;px+=10)C.fillRect(px,0,1.5,h);
+  fs('#8a5a30');C.fillRect(0,-2,span,4);C.fillRect(0,h-2,span,4);
+  if(!b.built){fs('#c99564');C.fillRect(w-22,0,22,h);fs('#8a5a30');C.fillRect(w-22,-2,22,4);C.fillRect(w-22,h-2,22,4);}
+  C.restore();
+  if(!b.built){const P=G.player,z=hyp(P.x-b.zone.x,P.y-b.zone.y)<=hyp(P.x-b.p.zone2.x,P.y-b.p.zone2.y)?b.zone:b.p.zone2;
+    if(isUnlocked(b))needBubble(z.x,z.y-44,b.cost,b.paid,'Old Bridge');else label('Old Bridge — unlocks at '+MS_NAMES[b.p.ms],z.x,z.y-40,10,'#f3e7c9');}
 }
 const ROLE_LOOK={woodcutter:{body:'#5f9a5a',hat:'cap',hatC:'#3d6e3a'},miner:{body:'#6f8fb0',hat:'helm',hatC:'#e0b84a'},farmer:{body:'#d9a84a',hat:'straw',hatC:'#f0d98a'},sawyer:{body:'#d98048',hat:'cap',hatC:'#8a5a30'},baker:{body:'#f2ede4',hat:'chef',hatC:'#ffffff'},guard:{body:'#4a6fa8',hat:'helm',hatC:'#b8c4d0'},soldier:{body:'#9a3f3f',hat:'helm',hatC:'#d8c27a'},hauler:{body:'#a9825a',hat:'cap',hatC:'#6b4a34'},none:{body:'#c9b08a',hat:'none',hatC:'#000'}};
 const SKIN=['#f2c9a0','#e0ac80','#c68a5e','#f7d9b8','#a8714a'];
@@ -1455,7 +1640,7 @@ function person(x,y,o){
   const lg=o.moving?Math.sin(o.walk)*3:0;fs(o.legs||'#5a4636');C.fillRect(-4+lg,-5,3,6);C.fillRect(1-lg,-5,3,6);
   if(o.carry){const c=o.carry;                                    // visible bundle on the back
     if(c==='sack'){fs('#b9a27a');circ(-8,-13,6);fs('#8a744e');C.fillRect(-9,-20,3,3);}
-    else if(c==='pack'){fs('#8a5a30');rr(-12,-18,8,13,3);if(o.fill>0){fs(o.fillC);rr(-12,-18-o.fill*7,8,4+o.fill*7,3);}}
+    else if(c==='pack'){fs('#c9a878');rr(-12,-18,8,13,3);if(o.fill>0){fs(o.fillC);rr(-12,-18-o.fill*7,8,4+o.fill*7,3);}}
     else if(c==='wood'||c==='planks'){fs(c==='wood'?'#8a5a30':'#e2b072');rr(-12,-17,6,13,2);rr(-9,-19,5,14,2);}
     else if(c==='stone'){fs('#8d959e');circ(-8,-12,5.5);fs('#b4bbc3');circ(-7,-14,3);}
     else{fs('#e6c34c');circ(-8,-12,5.5);fs('#f6de7e');circ(-7,-14,2.5);}}
@@ -1471,8 +1656,10 @@ function person(x,y,o){
   else if(o.hat==='leaf'){fs(hc);poly([-6,-24,0,-35,6,-24]);fs('#8fd08a');poly([0,-35,4,-37,1,-31]);}
   else if(o.hat==='hair'){fs(hc);C.beginPath();C.arc(0,-22.5,5.8,Math.PI*0.95,Math.PI*0.05);C.fill();}
   if(o.scarf){fs(o.scarf);rr(-6,-18,12,3.5,1.5);C.fillRect(-8,-17,3,6);}
-  if(o.beard){fs(o.beard);C.beginPath();C.moveTo(-3.6,-19.5);C.quadraticCurveTo(1.5,-9,5.6,-19.8);C.quadraticCurveTo(1,-17.2,-3.6,-19.5);C.fill();}
-  if(o.staff){fs('#7a5a3a');C.fillRect(8,-31,2,31);fs(o.staff);circ(9,-32,3);}
+  if(o.beard){fs(o.beard);C.beginPath();C.moveTo(-4.4,-20.5);C.quadraticCurveTo(-3,-11,1.8,-7.5);C.quadraticCurveTo(6,-11,6,-20.5);C.quadraticCurveTo(1,-17.4,-4.4,-20.5);C.fill();}        // a full beard
+  if(o.belt){fs('rgba(60,40,25,0.35)');C.fillRect(-6,-7,12,4);fs(o.belt);C.fillRect(-6,-9,12,2);C.fillRect(1,-9,2,6);}        // rope belt over a rough robe
+  if(o.staff){C.strokeStyle='#5e4228';C.lineWidth=2.6;C.lineCap='round';C.beginPath();C.moveTo(9.5,1);C.lineTo(9.5,-30);C.quadraticCurveTo(9.5,-37,14,-36);C.quadraticCurveTo(17,-35,15.5,-32);C.stroke();C.lineCap='butt';       // a crooked walking stick
+    if(o.staff!=='#00000000'){fs(o.staff);circ(13,-35,3.2);C.globalAlpha*=0.35;circ(13,-35,7);C.globalAlpha/=0.35;}}
   if(o.spear){fs('#6b4a34');C.fillRect(7,-30,1.6,30);fs('#cfd6dc');poly([6,-30,9.6,-30,7.8,-36]);}
   if(o.club){fs('#4a3020');C.save();C.translate(6,-12);C.rotate(o.lunge?0.9:-0.5);rr(-1.5,-12,3.5,13,1.5);C.restore();}
   C.restore();
@@ -1488,7 +1675,8 @@ function drawVillager(v){
 function drawEnemy(e){
   const t=G.time,host=isHostileNow(e);
   if(e.kind==='dragon'){drawDragon(e);return;}
-  if(e.kind==='ash')drawAsh(e);
+  if(e.kind==='boar')drawBoar(e);
+  else if(e.kind==='ash')drawAsh(e);
   else if(e.kind==='thorn'){
     const wary=G.factions.thorn.h>=25,bob=e.moving?Math.abs(Math.sin(e.walk))*2:Math.sin(t*2+e.id)*0.8;shadow(e.x,e.y+1,12,4.5);
     C.save();C.translate(e.x+(e.lunge>0?e.face*4:0),e.y-bob);C.scale(e.face,1);
@@ -1497,20 +1685,21 @@ function drawEnemy(e){
     fs('#4a3d70');C.fillRect(-8,-2,4,3);C.fillRect(4,-2,4,3);fs(host?'#ff6b5a':'#ffe27a');circ(6,-10,2);fs('#2a2030');circ(6.6,-10,0.9);C.restore();
   }else if(e.kind==='wolf'){
     const bob=e.moving?Math.abs(Math.sin(e.walk*1.4))*2:0,lg=e.moving?Math.sin(e.walk*1.4)*3:0;shadow(e.x,e.y+1,13,4);
-    C.save();C.translate(e.x+(e.lunge>0?e.face*5:0),e.y-bob);C.scale(e.face,1);
-    fs('#5d6570');C.fillRect(-9+lg,-5,3,6);C.fillRect(-4-lg,-5,3,6);C.fillRect(4+lg,-5,3,6);C.fillRect(8-lg,-5,3,6);
-    fs(e.flash>0?'#ffffff':'#7d8691');ell(0,-10,12,6.5);poly([-11,-12,-19,-17,-12,-8]);                    // body and tail
-    fs(e.flash>0?'#ffffff':'#8b949f');circ(11,-14,5.5);poly([14,-14,21,-12,14,-10]);poly([8,-18,9,-24,12,-18]);poly([12,-18,14,-23,15,-17]);
-    fs('#ffd166');circ(12.5,-15,1.2);fs('#2a2a30');circ(20.5,-12.2,1.1);C.restore();
-  }else person(e.x+(e.lunge>0?e.face*4:0),e.y,{body:'#7a2e2e',legs:'#2e2222',hat:'hood',hatC:'#4a1f1f',skin:'#d8b090',face:e.face,walk:e.walk,moving:e.moving,carry:e.loot&&Object.keys(e.loot).length?'sack':null,flash:e.flash>0,club:true,lunge:e.lunge>0,s:1.05});
+    C.save();C.translate(e.x+(e.lunge>0?e.face*5:0),e.y-bob);C.scale(e.face*(e.alpha?1.45:1),e.alpha?1.45:1);
+    fs(e.alpha?'#3a3f47':'#5d6570');C.fillRect(-9+lg,-5,3,6);C.fillRect(-4-lg,-5,3,6);C.fillRect(4+lg,-5,3,6);C.fillRect(8-lg,-5,3,6);
+    fs(e.flash>0?'#ffffff':e.alpha?'#4f5660':'#7d8691');ell(0,-10,12,6.5);poly([-11,-12,-19,-17,-12,-8]);                    // body and tail
+    fs(e.flash>0?'#ffffff':e.alpha?'#5c646f':'#8b949f');circ(11,-14,5.5);poly([14,-14,21,-12,14,-10]);poly([8,-18,9,-24,12,-18]);poly([12,-18,14,-23,15,-17]);
+    fs(e.alpha?'#ff5a4a':'#ffd166');circ(12.5,-15,1.2);fs('#2a2a30');circ(20.5,-12.2,1.1);C.restore();
+  }else person(e.x+(e.lunge>0?e.face*4:0),e.y,{body:'#7a2e2e',legs:'#2e2222',hat:'hood',hatC:'#4a1f1f',skin:'#d8b090',face:e.face,walk:e.walk,moving:e.moving,carry:e.loot&&Object.keys(e.loot).length?'sack':null,flash:e.flash>0,club:true,lunge:e.lunge>0,s:e.big?1.55:1.05});
   if(host){fs('#e5484d');poly([e.x,e.y-48,e.x+4,e.y-44,e.x,e.y-40,e.x-4,e.y-44]);}
-  if(e.hp<e.max||e.raid)hb(e.x,e.y-36,e.hp/e.max,'#e5484d');
+  if(e.hp<e.max||e.raid||e.big)hb(e.x,e.y-(e.big?66:36),e.hp/e.max,'#e5484d');
+  if(e.big)label(e.kind==='ash'?'Shrine warden':'Captain',e.x,e.y-78,10,e.kind==='ash'?'#e6d4ff':'#ffd9d2');
   if(e.st==='act'){label(e.role==='sabotage'?'sabotaging…':e.kind==='ash'?'blighting…':'looting…',e.x,e.y-56,9,'#ffb4a2');}
 }
 function drawPlayer(){
   const P=G.player,t=G.time;if(P.invuln>0&&Math.floor(t*10)%2===0)C.globalAlpha=0.45;
   const tot=invTotal(),top=RES.slice().sort((a,b)=>P.inv[b]-P.inv[a])[0];
-  person(P.x,P.y-drawMount(P),{body:'#f4ecd6',legs:'#8a6a4a',hat:'hair',hatC:'#e9e6df',beard:'#f4f2ec',staff:P.foe?WEAPONS[G.weapon].col:null,skin:'#f2c9a0',face:P.face,walk:P.walk,moving:P.moving,carry:'pack',fill:tot/packCap(),fillC:tot?RES_COL[top]:'#8a5a30',s:1.18,flash:P.flash>0,work:P.swing>0&&!P.foe,toolC:TOOLS[G.tool].col});
+  person(P.x,P.y-drawMount(P),{body:'#7d5a3a',legs:'#4a3524',hat:'hair',hatC:'#8f8c88',beard:'#b4b1ac',belt:'#d8c7a0',staff:P.swing>0&&!P.foe?null:(P.foe?WEAPONS[G.weapon].col:'#00000000'),skin:'#e8bb92',face:P.face,walk:P.walk,moving:P.moving,carry:'pack',fill:tot/packCap(),fillC:tot?RES_COL[top]:'#8a5a30',s:1.18,flash:P.flash>0,work:P.swing>0&&!P.foe,toolC:TOOLS[G.tool].col});
   C.globalAlpha=1;
   if(P.swing>0){const a=P.swingA,k=1-P.swing/0.18;C.strokeStyle='rgba(255,250,225,'+(0.85*(1-k))+')';C.lineWidth=4;C.lineCap='round';C.beginPath();C.arc(P.x,P.y-12,24+k*8,a-0.9+k*0.6,a+0.2+k*0.9);C.stroke();C.lineCap='butt';}
   if(P.hp<maxHp()||P.foe)hb(P.x,P.y-46,P.hp/maxHp(),'#7bd389');
@@ -1529,7 +1718,7 @@ function drawRack(){
   if(G.weapon>=4){fs('rgba(191,227,255,'+(0.5+0.4*Math.sin(G.time*7))+')');circ(x-8,y-36,6);}
   if(hyp(P.x-L.rack.x,P.y-L.rack.y)<4.5*TILE){
     if(G.weapon>=4)label('Staff rack — Lightning mastered',x,y-48,10,'#f3e7c9');
-    else if(false)label('Staff rack — '+WEAPONS[G.weapon+1].name+' unlocks at '+MS_NAMES[G.weapon],x,y-48,10,'#f3e7c9');
+    else if(G.weapon===3&&shrinesLeft()>2)label('Lightning must be won — cleanse two Ashen shrines ('+(4-shrinesLeft())+'/2)',x,y-48,10,'#f3e7c9');
     else needBubble(x,y-50,G.rack.cost,G.rack.paid,'Fighting: '+WEAPONS[G.weapon+1].name);}
 }
 function drawAnvil(){
@@ -1618,7 +1807,8 @@ function render(rdt){
     C.drawImage(c.canvas,cx*CHPX,cy*CHPX,CHPX+0.6,CHPX+0.6);}
   if(VIEW.x1>18*TILE&&VIEW.x0<42*TILE){C.strokeStyle='rgba(255,255,255,0.3)';C.lineWidth=2;C.lineCap='round';
     for(let ty=Math.floor(VIEW.y0/TILE);ty<=VIEW.y1/TILE;ty+=2){const x=(L.riverX(ty+0.5)+Math.sin(t*0.7+ty*1.7)*1.1)*TILE,y=(ty+0.5)*TILE+Math.sin(t+ty)*4;C.beginPath();C.moveTo(x-6,y);C.lineTo(x+6,y);C.stroke();}
-    C.lineCap='butt';if(VIEW.y0<3*TILE&&VIEW.y1>-TILE)drawBridge();}
+    C.lineCap='butt';}
+  for(const br of L.bridges){const bb=G.B[br.id];if(onScreen(bb.p.mid.x,bb.p.mid.y,8*TILE))drawBridge(bb);}
   for(const id in G.B){const b=G.B[id];if(b.fields&&isUnlocked(b))drawFields(b);}
   // territory rings and interaction zones
   const S=L.sites,F=G.factions;
@@ -1626,14 +1816,14 @@ function render(rdt){
   if(F.bandit.disc&&onScreen(S.bandit.x,S.bandit.y,S.bandit.r*TILE+40)){C.strokeStyle='rgba(229,72,77,0.5)';C.lineWidth=3;C.setLineDash([14,10]);C.beginPath();C.arc(S.bandit.x,S.bandit.y,S.bandit.r*TILE,0,TAU);C.stroke();C.setLineDash([]);}
   const pulse=0.1+0.05*Math.sin(t*3);
   for(const id in G.B){const b=G.B[id],z=b.zone;if(!onScreen(z.x,z.y,160))continue;
-    if(b.built&&b.p.up&&UP_COST[b.type]&&b.lvl<3){const c=b.p.up,near=hyp(P.x-c.x,P.y-c.y)<TILE*1.6;ring(c.x,c.y,c.r,'#b9e3a0','rgba(155,222,140,0.12)',b.upg?b.upg.dwell/DWELL:0);
-      label('Upgrade',c.x,c.y+c.r+9,9,'#e3f7d3');if(near)needBubble(c.x,c.y-c.r-16,upCost(b),b.upg&&b.upg.lvl===b.lvl?b.upg.paid:{},b.type==='house'?'+1 bed':'+1 worker');}
+    if(b.built&&b.p.up&&UP_COST[b.type]&&b.lvl<MAX_LVL){const c=b.p.up,near=hyp(P.x-c.x,P.y-c.y)<TILE*1.6;ring(c.x,c.y,c.r,'#b9e3a0','rgba(155,222,140,0.12)',b.upg?b.upg.dwell/DWELL:0);
+      label('Rebuild in '+STAGE[b.lvl],c.x,c.y+c.r+9,9,'#e3f7d3');if(near)needBubble(c.x,c.y-c.r-16,upCost(b),b.upg&&b.upg.lvl===b.lvl?b.upg.paid:{},b.type==='house'?'+1 bed':'+1 worker');}
     if(b.p.choices&&b.type){const c=clearSpot(b),near=hyp(P.x-c.x,P.y-c.y)<TILE*1.6;ring(c.x,c.y,c.r,'#e8a79d','rgba(224,120,110,0.12)',(b.clr||0)/3);
       label(b.built?'Clear plot':'Cancel',c.x,c.y+c.r+9,9,'#ffd9d2');if(near)label(b.built?'stand 3s · half the cost returns':'stand 3s · materials return',c.x,c.y+c.r+20,9,'#f3e7c9');}
     if(b.built){if(b.type==='warehouse'||b.type==='outpost')ring(z.x,z.y,z.r,'rgba(200,232,255,0.9)','rgba(200,232,255,0.1)',0);else if(PILE_RES[b.type]&&b.pile>0)ring(z.x,z.y,z.r,'rgba(255,236,170,0.9)','rgba(255,236,170,0.1)',0);
       else if(b.type==='house'&&G.villagers.length<popCap())ring(z.x,z.y,z.r,'#ffd166','rgba(255,214,120,'+pulse+')',Math.max(0,b.dwell));}
     else if(isUnlocked(b)){
-      if(b.type)ring(z.x,z.y,z.r,'#ffd166','rgba(255,209,102,'+pulse+')',b.dwell/DWELL);
+      if(b.type){ring(z.x,z.y,z.r,'#ffd166','rgba(255,209,102,'+pulse+')',b.dwell/DWELL);if(b.p.zone2)ring(b.p.zone2.x,b.p.zone2.y,b.p.zone2.r,'#ffd166','rgba(255,209,102,'+pulse+')',b.dwell/DWELL);}
       else for(let i=0;i<CHOICES.length;i++){const c=choiceSpot(b,i),near=hyp(P.x-c.x,P.y-c.y)<TILE*1.1;ring(c.x,c.y,c.r,'#ffd166','rgba(255,209,102,'+pulse+')',b.pick===i?b.dwell/1.2:0);
         label(BT[CHOICES[i]].name,c.x,c.y+c.r+9+(i%2)*11,9,near?'#fff3c4':'#f3e7c9');if(near)needBubble(c.x,c.y-c.r-16,CHOICE_COST[CHOICES[i]],{},null);}}}
   if(G.weapon<4)ring(L.rack.x,L.rack.y,L.rack.r,'#8ecae6','rgba(142,202,230,0.12)',true?G.rack.dwell/DWELL:0);
@@ -1651,7 +1841,7 @@ function render(rdt){
   // depth-sorted objects
   DL.length=0;
   nodesNear(cam.x,cam.y,Math.max(vw,vh)/2+60,n=>dl(n.y,drawNode,n));
-  for(const id in G.B){const b=G.B[id],p=b.p;if(b.type==='bridge')continue;if(onScreen((p.x+p.w/2)*TILE,(p.y+p.h/2)*TILE,140))dl((p.y+p.h)*TILE-2,drawPlot,b);}
+  for(const id in G.B){const b=G.B[id],p=b.p;if(b.type==='bridge'||b.type==='wall')continue;if(onScreen((p.x+p.w/2)*TILE,(p.y+p.h/2)*TILE,140))dl((p.y+p.h)*TILE-2,drawPlot,b);}
   for(const p of pois)dl(p.y,drawPoi,p);
   drawSites();drawEndgame();
   dl(HOME.y,drawCampfire);dl(L.bell.y-20,drawBell);dl(L.anvil.y-20,drawAnvil);dl(L.rack.y-20,drawRack);
@@ -1734,25 +1924,72 @@ function drawMount(P){                                       // draws the keeper
 }
 function drawAsh(e){
   const t=G.time,bob=Math.sin(t*3+e.id)*2;shadow(e.x,e.y+1,9,3.5);
-  C.save();C.translate(e.x+(e.lunge>0?e.face*4:0),e.y-4+bob);C.scale(e.face<0?-1:1,1);C.globalAlpha=0.93;
+  C.save();C.translate(e.x+(e.lunge>0?e.face*4:0),e.y-4+bob);{const k=e.big?1.9:1;C.scale((e.face<0?-1:1)*k,k);}C.globalAlpha=0.93;
   fs(e.flash>0?'#ffffff':'#3a3340');C.beginPath();C.moveTo(-8,0);C.quadraticCurveTo(-11,-22,0,-31);C.quadraticCurveTo(11,-22,8,0);C.lineTo(4,-5);C.lineTo(0,1);C.lineTo(-4,-5);C.closePath();C.fill();
   fs('#1f1b24');ell(1,-21,5,5.6);fs('#c79bff');circ(3,-21.5,1.3);circ(-0.4,-21.5,1.1);
   fs('rgba(199,155,255,'+(0.25+0.15*Math.sin(t*5+e.id))+')');circ(0,-16,13);C.restore();C.globalAlpha=1;
 }
 function drawDragon(e){
-  const t=G.time,x=e.x,y=e.y,fl=Math.sin(t*5)*10,sh=shrinesLeft()>0;shadow(x,y+6,64,17);
-  C.save();C.translate(x,y-18-Math.sin(t*2)*3);C.scale(e.face<0?-1:1,1);
-  fs('#6b211e');poly([-28,-20,-80,-54-fl,-62,-12,-40,-6]);poly([-8,-24,-42,-72-fl,12,-30]);
-  fs(e.flash>0?'#ffffff':'#8f2f2a');ell(0,-8,44,20);poly([-40,-12,-88,6,-82,13,-38,4]);poly([30,-20,56,-52,70,-46,44,-4]);ell(66,-52,18,11.5);poly([78,-55,100,-48,78,-43]);
-  fs('#e9d9b0');poly([57,-60,53,-75,64,-62]);poly([66,-62,66,-77,74,-62]);poly([-84,7,-96,2,-86,13]);
-  fs('#f3c64e');ell(4,3,30,8.5);fs('#ffd166');circ(72,-54,2.8);fs('#2a1010');circ(73,-54,1.3);
-  fs('#6b211e');C.fillRect(-24,6,10,15);C.fillRect(14,6,10,15);C.restore();
-  if(e.fireT>0){const pr=Math.min(1,(0.7-e.fireT)/0.3),mx=x+(e.face<0?-1:1)*62,my=y-62;
-    for(let i=0;i<22;i++){const a=e.fa+(hash2(1,i,2)-0.5)*1.15,d=(0.1+0.9*hash2(1,i,3))*4.3*TILE*pr,px=mx+Math.cos(a)*d,py=my+48*Math.min(1,d/90)+Math.sin(a)*d;
-      C.globalAlpha=0.75*(e.fireT/0.7)+0.15;fs(i%3?'#ff9a3c':'#ffe08a');circ(px,py,5+d*0.045+Math.sin(t*20+i)*1.5);}C.globalAlpha=1;}
-  if(sh){C.strokeStyle='rgba(199,155,255,'+(0.55+0.3*Math.sin(t*3))+')';C.lineWidth=4;C.setLineDash([10,8]);C.lineDashOffset=t*14;C.beginPath();C.ellipse(x,y-30,96,70,0,0,TAU);C.stroke();C.setLineDash([]);}
-  fs('rgba(40,30,22,0.75)');rr(x-52,y-118,104,10,5);fs(sh?'#c79bff':'#e5484d');rr(x-50,y-116,100*clamp(e.hp/e.max,0.02,1),6,3);
-  label(sh?'The Ashen Dragon — shielded by '+shrinesLeft()+' shrine'+(shrinesLeft()>1?'s':''):'The Ashen Dragon',x,y-130,11,sh?'#e6d4ff':'#ffd9d2');
+  const t=G.time,x=e.x,y=e.y,fl=Math.sin(t*4.5)*14,sh=shrinesLeft()>0,hot=e.fireT>0||e.breath<0.45,W=e.flash>0;
+  const red=W?'#ffffff':'#9a2f28',dark=W?'#ffffff':'#5c1b18',mid=W?'#ffffff':'#b84436',gold='#e8b65a',bone='#efe2bd';
+  shadow(x,y+8,70,18);
+  C.save();C.translate(x,y-20-Math.sin(t*2)*3);C.scale(e.face<0?-1:1,1);C.lineJoin='round';C.lineCap='round';
+  const wing=(ox,oy,k,c1,c2)=>{                              // a bat wing: finger bones with a scalloped membrane between them
+    const tips=[[ox-58*k,oy-74*k-fl],[ox-96*k,oy-46*k-fl*0.75],[ox-98*k,oy-8*k-fl*0.4],[ox-60*k,oy+18*k-fl*0.1]];
+    fs(c1);C.beginPath();C.moveTo(ox,oy);C.lineTo(tips[0][0],tips[0][1]);
+    for(let i=1;i<tips.length;i++){const a=tips[i-1],b=tips[i];C.quadraticCurveTo((a[0]+b[0])/2+16*k,(a[1]+b[1])/2+4*k,b[0],b[1]);}
+    C.quadraticCurveTo(ox-34*k,oy+20*k,ox-8*k,oy+14*k);C.closePath();C.fill();
+    fs(c2);C.beginPath();C.moveTo(ox,oy);C.lineTo(tips[1][0]*0.55+ox*0.45,tips[1][1]*0.55+oy*0.45);C.lineTo(tips[2][0]*0.55+ox*0.45,tips[2][1]*0.55+oy*0.45);C.lineTo(ox-8*k,oy+12*k);C.closePath();C.fill();
+    C.strokeStyle=dark;C.lineWidth=3.2*k;for(const p of tips){C.beginPath();C.moveTo(ox,oy);C.lineTo(p[0],p[1]);C.stroke();}
+    fs(bone);for(const p of tips)poly([p[0]-3,p[1]-1,p[0]-9*k,p[1]-6*k,p[0]-1,p[1]+4]);};
+  wing(-2,-30,0.92,W?'#fff':'#6e211d',W?'#fff':'#7d2a24');                                              // far wing
+  fs(dark);C.fillRect(-30,2,11,17);C.fillRect(20,2,11,17);                                               // far legs
+  C.strokeStyle=red;C.lineWidth=17;C.beginPath();C.moveTo(-36,-6);C.quadraticCurveTo(-70,-2,-96,12);C.stroke();        // tail, tapering to a spade
+  C.lineWidth=9;C.beginPath();C.moveTo(-90,10);C.quadraticCurveTo(-108,16,-122,8+Math.sin(t*3)*5);C.stroke();
+  fs(dark);poly([-120,2+Math.sin(t*3)*5,-140,8+Math.sin(t*3)*5,-121,16+Math.sin(t*3)*5,-126,9+Math.sin(t*3)*5]);
+  fs(red);ell(0,-8,48,22);                                                                               // body
+  fs(gold);C.beginPath();C.ellipse(4,3,34,10,0,0,Math.PI);C.fill();C.strokeStyle='#c9953f';C.lineWidth=1.6;for(let i=-3;i<=4;i++){C.beginPath();C.moveTo(i*9,3);C.lineTo(i*9+2,11-Math.abs(i)*0.8);C.stroke();}
+  fs(dark);for(let i=0;i<7;i++){const bx=-36+i*11,by=-27-Math.sin((i+1)/8*Math.PI)*5;poly([bx-5,by+4,bx,by-9,bx+5,by+4]);}       // back spines
+  fs(mid);for(const [sx,sy] of [[-22,-14],[-8,-18],[8,-17],[22,-12],[-14,-4],[2,-6],[18,-2]]){C.beginPath();C.arc(sx,sy,5,Math.PI*1.05,Math.PI*1.95);C.fill();}
+  C.strokeStyle=red;C.lineWidth=22;C.beginPath();C.moveTo(32,-16);C.quadraticCurveTo(52,-26,60,-56);C.stroke();           // neck
+  C.strokeStyle=gold;C.lineWidth=7;C.beginPath();C.moveTo(42,-10);C.quadraticCurveTo(62,-22,69,-50);C.stroke();
+  fs(dark);for(let i=0;i<4;i++){const q=i/4,bx=34+q*20-4,by=-28-q*30;poly([bx-4,by+3,bx-6,by-8,bx+4,by-2]);}
+  if(hot){fs('rgba(255,170,60,'+(0.35+0.25*Math.sin(t*18))+')');circ(56,-36,13);}
+  const jaw=e.fireT>0?9:1.5+Math.sin(t*2)*1;                                                           // head: horns, brow, eye, jaws and teeth
+  C.strokeStyle=bone;C.lineWidth=4.5;C.beginPath();C.moveTo(58,-64);C.quadraticCurveTo(44,-74,38,-90);C.stroke();C.beginPath();C.moveTo(66,-67);C.quadraticCurveTo(58,-82,56,-96);C.stroke();
+  fs(red);ell(68,-58,17,12);C.beginPath();C.moveTo(74,-68);C.lineTo(104,-60);C.quadraticCurveTo(110,-55,104,-52);C.lineTo(74,-50);C.closePath();C.fill();
+  fs(mid);C.beginPath();C.moveTo(72,-50);C.lineTo(100,-51+jaw);C.quadraticCurveTo(102,-46+jaw,96,-45+jaw);C.lineTo(70,-44+jaw*0.4);C.closePath();C.fill();
+  fs('#fff8ea');for(let i=0;i<4;i++){poly([82+i*5.5,-52,84.5+i*5.5,-52,83.2+i*5.5,-47]);poly([82+i*5.5,-50+jaw,84.5+i*5.5,-50+jaw,83.2+i*5.5,-54+jaw]);}
+  fs(dark);poly([62,-66,80,-64,74,-60]);circ(102,-58,1.6);
+  fs('#ffd84a');ell(74,-60,4.2,3.2);fs('#2a0c0a');ell(74.6,-60,1.3,3);fs('rgba(255,216,74,0.35)');circ(74,-60,7);
+  fs(red);rr(-26,4,13,19,5);rr(22,4,13,19,5);fs(bone);for(const lx of [-26,22])for(let i=0;i<3;i++)poly([lx+1+i*4.5,22,lx+4+i*4.5,22,lx+2.5+i*4.5,28]);      // near legs and claws
+  wing(6,-28,1,W?'#fff':'#a8392f',W?'#fff':'#c9523f');                                                   // near wing
+  C.restore();C.lineCap='butt';
+  if(e.fireT>0){const pr=Math.min(1,(0.7-e.fireT)/0.3),mx=x+(e.face<0?-1:1)*100,my=y-72;
+    for(let i=0;i<26;i++){const a=e.fa+(hash2(1,i,2)-0.5)*1.15,d=(0.08+0.92*hash2(1,i,3))*4.3*TILE*pr,px=mx+Math.cos(a)*d*0.8,py=my+56*Math.min(1,d/90)+Math.sin(a)*d;
+      C.globalAlpha=0.75*(e.fireT/0.7)+0.15;fs(i%4===0?'#fff3c4':i%2?'#ff9a3c':'#ffcf5a');circ(px,py,5+d*0.05+Math.sin(t*20+i)*1.5);}C.globalAlpha=1;}
+  if(sh){C.strokeStyle='rgba(199,155,255,'+(0.55+0.3*Math.sin(t*3))+')';C.lineWidth=4;C.setLineDash([10,8]);C.lineDashOffset=t*14;C.beginPath();C.ellipse(x,y-36,128,92,0,0,TAU);C.stroke();C.setLineDash([]);
+    fs('rgba(199,155,255,0.07)');C.beginPath();C.ellipse(x,y-36,128,92,0,0,TAU);C.fill();}
+  fs('rgba(40,30,22,0.75)');rr(x-62,y-150,124,11,5);fs(sh?'#c79bff':'#e5484d');rr(x-60,y-148,120*clamp(e.hp/e.max,0.02,1),7,3);
+  label(sh?'The Ashen Dragon — shielded by '+shrinesLeft()+' shrine'+(shrinesLeft()>1?'s':''):'The Ashen Dragon',x,y-162,11,sh?'#e6d4ff':'#ffd9d2');
+}
+function drawBoar(e){
+  const lg=e.moving?Math.sin(e.walk)*3:0,ch=e.ch>0;shadow(e.x,e.y+1,14,4.5);
+  C.save();C.translate(e.x,e.y-(e.moving?Math.abs(Math.sin(e.walk))*1.5:0));C.scale(e.face<0?-1:1,1);
+  fs('#3c2c22');C.fillRect(-10+lg,-6,3.5,7);C.fillRect(-4-lg,-6,3.5,7);C.fillRect(5+lg,-6,3.5,7);C.fillRect(10-lg,-6,3.5,7);
+  fs(e.flash>0?'#ffffff':'#6a4a36');ell(0,-12,15,9);fs(e.flash>0?'#ffffff':'#7b5943');ell(13,-11,8,6.5);
+  fs('#2e211a');poly([-8,-20,-2,-25,4,-20]);poly([0,-20,6,-24,10,-19]);poly([-14,-14,-19,-18,-15,-10]);
+  fs('#8a6a55');ell(20,-9,3.5,3);fs('#f4efe2');poly([16,-7,19,-15,20,-7]);poly([20,-6,23,-13,24,-6]);
+  fs(ch?'#ff6b5a':'#2a1c14');circ(15,-13.5,1.4);C.restore();
+  if(e.cc>0&&e.cc<0.5&&!ch){fs('rgba(255,107,90,0.9)');poly([e.x,e.y-36,e.x+4,e.y-32,e.x,e.y-28,e.x-4,e.y-32]);}
+}
+function drawWallTile(w){
+  const x=w.tx*TILE,y=w.ty*TILE,h=w.tower?34:16;
+  fs('rgba(50,40,30,0.18)');C.fillRect(x+2,y+TILE-4,TILE,8);
+  fs('#8f979f');C.fillRect(x,y-h,TILE,TILE+h);fs('#aab2ba');C.fillRect(x,y-h,TILE,TILE*0.55);fs('#7d858d');C.fillRect(x,y+TILE-5,TILE,5);
+  fs('#bcc4cb');C.fillRect(x+2,y-h-6,9,7);C.fillRect(x+TILE-11,y-h-6,9,7);
+  fs('rgba(60,66,74,0.35)');C.fillRect(x+15,y-h+TILE*0.55,2,TILE+h-TILE*0.55-5);
+  if(w.tower){fs('#3c3440');rr(x+13,y-12,6,12,2);flag(x+16,y-h-4,'#ffd166',16);}
 }
 function drawCritter(c){
   const lg=c.moving?Math.sin(c.walk)*3:0,s=c.s;shadow(c.x,c.y+1,c.kind==='deer'?10*s:5,3);
@@ -1782,10 +2019,26 @@ function drawStable(){
     if(G.mount>=3)label('Hitching post — you ride a '+MOUNTS[G.mount].name.toLowerCase(),x,y-34,10,'#f3e7c9');
     else needBubble(x,y-36,G.stable.cost,G.stable.paid,'Tame: '+MOUNTS[G.mount+1].name);}
 }
-function drawEndgame(){                                      // called while collecting depth-sorted objects; rings go straight onto the ground
+function drawCityHouse(o){
+  const x=o.h.tx*TILE,y=o.h.ty*TILE,mine=G.cities[o.c.i];
+  hut(x,y,64,64,mine?'#efe3c8':'#cbb89a',mine?'#3f7f73':'#7a2e2e',mine?'#5fa596':'#9a4a44');win(x+18,y+42);
+}
+function drawCityKeep(c){
+  const x=c.keepT.tx*TILE,y=c.keepT.ty*TILE,mine=G.cities[c.i];drawTower(x+32,y,64,mine?'#3f7f73':'#7a2e2e',48);
+  flag(x+8,y+20,mine?'#ffd166':'#b3362e',34);flag(x+56,y+20,mine?'#ffd166':'#b3362e',34);
+  label(c.name+(mine?' — yours':''),x+32,y-98,11,mine?'#d7fff2':'#ffd9d2');
+}
+function drawCityPost(o){const x=o.x,y=o.y;shadow(x,y+2,6,2.5);fs(o.mine?'#a8703d':'#6b4a34');rr(x-5,y-24,10,26,3);fs(o.mine?'#c9935a':'#8a6240');poly([x-5,y-23,x,y-33,x+5,y-23]);}
+function drawEndgame(){
+  if(G.ms>=4)for(const c of L.cities){if(!onScreen(c.x,c.y,13*TILE))continue;const mine=G.cities[c.i],P=G.player;                 // Rustcloak cities
+    for(let i=0;i<46;i++){const a=i/46*TAU;if(Math.abs(a-Math.PI/2)<0.22)continue;const px=c.x+Math.cos(a)*10*TILE,py=c.y+Math.sin(a)*8.4*TILE;if(onScreen(px,py,30))dl(py,drawCityPost,{x:px,y:py,mine});}
+    for(const h of c.houses)dl((h.ty+2)*TILE-2,drawCityHouse,{h,c});dl((c.keepT.ty+2)*TILE-2,drawCityKeep,c);
+    if(!mine){ring(c.keep.x,c.keep.y,c.keep.r,'#ff8a80','rgba(229,72,77,0.12)',(c.dw||0)/5);if(hyp(P.x-c.keep.x,P.y-c.keep.y)<5*TILE)label('Stand here 5s to conquer',c.keep.x,c.keep.y+c.keep.r+10,10,'#ffd9d2');}}                                      // called while collecting depth-sorted objects; rings go straight onto the ground
   const P=G.player,t=G.time;
   if(G.mount<3)ring(L.stable.x,L.stable.y,L.stable.r,'#e6c34c','rgba(230,195,76,0.12)',G.stable.dwell/DWELL);
   dl(L.stable.y-20,drawStable);
+  {const bk=G.B.barracks;if(bk.built&&onScreen(bk.zone.x,bk.zone.y,120)){ring(bk.zone.x,bk.zone.y,bk.zone.r,'#e8a79d','rgba(224,120,110,0.1)',(bk.tg||0)/1.5);
+    label(G.armyFollow?'Soldiers follow you':'Soldiers stay home',bk.zone.x,bk.zone.y+bk.zone.r+10,10,'#ffd9d2');if(hyp(P.x-bk.zone.x,P.y-bk.zone.y)<4*TILE)label('stand here to change',bk.zone.x,bk.zone.y+bk.zone.r+22,9,'#f3e7c9');}}
   for(const s of L.shrines){if(!onScreen(s.x,s.y,10*TILE))continue;
     if(!G.shrines[s.i]){C.strokeStyle='rgba(199,155,255,0.5)';C.lineWidth=3;C.setLineDash([14,10]);C.beginPath();C.arc(s.x,s.y,s.r*TILE,0,TAU);C.stroke();C.setLineDash([]);
       ring(s.x,s.y+1.6*TILE,1.4*TILE,'#c79bff','rgba(199,155,255,0.12)',(s.dw||0)/4);
@@ -1793,6 +2046,10 @@ function drawEndgame(){                                      // called while col
     dl(s.y,drawShrine,s);}
   if(onScreen(L.lair.x,L.lair.y,8*TILE))dl(L.lair.y-3.8*TILE,drawLair);
   for(const c of G.critters)if(onScreen(c.x,c.y,30))dl(c.y,drawCritter,c);
+  const wb=G.B.wall,wr=L.wallRect;
+  if(wb.built){for(const w of L.wallList)if(onScreen((w.tx+0.5)*TILE,(w.ty+0.5)*TILE,60))dl((w.ty+1)*TILE,drawWallTile,w);}
+  else if(isUnlocked(wb)){C.strokeStyle='rgba(255,209,102,0.45)';C.lineWidth=4;C.setLineDash([12,12]);C.strokeRect((wr.x0+0.5)*TILE,(wr.y0+0.5)*TILE,(wr.x1-wr.x0)*TILE,(wr.y1-wr.y0)*TILE);C.setLineDash([]);
+    if(onScreen(wb.zone.x,wb.zone.y,100))dl(wb.zone.y+40,()=>needBubble(wb.zone.x,wb.zone.y-46,wb.cost,wb.paid,'City Wall'));}
 }
 
 /* ---------- 12. UI & INPUT ---------- */
@@ -1810,7 +2067,7 @@ function closeModal(){ui.modal=null;$('modal').classList.add('hidden');if(ui.not
 function notice(title,html){if(ui.modal){ui.noticeQ.push([title,html]);return;}openModal('<h2>'+title+'</h2>'+html+'<div class="foot"><button data-a="close" class="primary">Understood</button></div>','notice');}
 function saveInfo(){if(!ui.saveOK)return 'Browser storage is unavailable here, so automatic saving is off. Use Export save to keep your progress.';return ui.lastSave?'Last saved '+Math.max(0,Math.round((Date.now()-ui.lastSave)/1000))+'s ago. Autosaves every 20 seconds.':'Autosaves every 20 seconds.';}
 function menuPanel(){
-  openModal('<h2>Oh My God</h2><p class="sm">You are the keeper of a withered land. Move with <b>WASD / arrow keys</b>, or <b>drag anywhere</b>. Walking wakes withered land: a little rain cloud forms over each bare tree or stump near you and it grows. Fields ripen faster near you. By the sacred fire, the <b>anvil</b> upgrades your axe (harvest faster) and the <b>staff rack</b> trains fighting (ends in Lightning) — two separate tracks. Stand in the ring at a house door to create a villager (costs faith, needs a free bed). Travellers you save — some from wolves — join you too. <b>The Ashen One</b>, an enemy god, withered this land. From Town onward his wraiths attack; cleanse his four shrines and slay his dragon to end it. Soldiers from the <b>Barracks</b> march with you outside the city, and the <b>hitching post</b> by the fire gives you a horse, then a wolf, then a bear. Tap <b>Map</b> (or the little map, or press M) to see everything you have discovered and to travel straight back to the city. There are no action buttons — everything is done by walking and standing. Villagers near you work faster. If you are badly hurt, 35 faith is spent by itself to drive attackers away. Stand at a border stone to offer tribute, in a market ring to trade, and in a small ring at a free plot to choose its building (the pink side ring clears it again). Every building also has a small green <b>Upgrade</b> ring beside it: pay there to add one more worker or bed, up to level 3. Faith comes from your villagers (more when they have bread) and from praying at the altar. Everything else happens by walking close: chopping, mining, picking up, unloading, building, recruiting and fighting. Workplaces stack what they make by the door: walk into the ring to load it, or let haulers carry it. Ripe (golden) field tiles can be reaped by walking onto them.  Stand inside a glowing ring for a moment to give materials.</p>'+
+  openModal('<h2>Oh My God</h2><p class="sm">You are the prophet of a god, sent to a withered land that ends at the sea. Move with <b>WASD / arrow keys</b>, or <b>drag anywhere</b>. Walking wakes withered land: a little rain cloud forms over each bare tree or stump near you and it grows. Fields ripen faster near you. By the sacred fire, the <b>anvil</b> upgrades your axe (harvest faster) and the <b>staff rack</b> trains fighting (ends in Lightning) — two separate tracks. Stand in the ring at a house door to create a villager (costs faith, needs a free bed). Travellers you save — some from wolves — join you too. <b>The Ashen One</b>, an enemy god, withered this land. From Town onward his wraiths attack; cleanse his four shrines and slay his dragon to end it. The <b>City Wall</b> (its ring is by the east road) keeps beasts out and makes every gate shoot at raiders. Beyond the city, wolf packs and warthogs roam the forests. Once you rule a city, the <b>Rustcloaks</b> raise three cities of their own: beat a garrison and stand at its keep to conquer it. Soldiers from the <b>Barracks</b> march with you outside the city (stand at the barracks door to make them stay or follow), and the <b>hitching post</b> by the fire gives you a horse, then a wolf, then a bear. Tap <b>Map</b> (or the little map, or press M) to see everything you have discovered and to travel straight back to the city. There are no action buttons — everything is done by walking and standing. Villagers near you work faster. If you are badly hurt, 35 faith is spent by itself to drive attackers away. Stand at a border stone to offer tribute, in a market ring to trade, and in a small ring at a free plot to choose its building (the pink side ring clears it again). Every building also has a small green <b>Upgrade</b> ring beside it: pay there to add one more worker or bed, up to level 3. Faith comes from your villagers (more when they have bread) and from praying at the altar. Everything else happens by walking close: chopping, mining, picking up, unloading, building, recruiting and fighting. Workplaces stack what they make by the door: walk into the ring to load it, or let haulers carry it. Ripe (golden) field tiles can be reaped by walking onto them.  Stand inside a glowing ring for a moment to give materials.</p>'+
     '<label class="row"><input type="checkbox" id="optRaids" '+(G.settings.raids?'checked':'')+'><span>Attacks on your city <small>— raids and the Ashen wraiths; untick for a peaceful game</small></span></label>'+
     '<div class="grid"><button data-a="save">Save now</button><button data-a="export">Export save</button><button data-a="import">Import save</button><button data-a="new" class="danger">New game</button></div>'+
     '<p class="sm">'+saveInfo()+'</p><p class="sm">World seed '+G.seed+' · '+G.found+' discoveries. The game only runs while this tab is open; there is no offline progress.</p>'+
@@ -1848,11 +2105,13 @@ function mapPanel(){
   const dot=(x,y,col,r,name)=>{g.fillStyle='rgba(29,34,48,0.85)';g.beginPath();g.arc(mx(x),my(y),(r+1.3)*dpr,0,TAU);g.fill();g.fillStyle=col;g.beginPath();g.arc(mx(x),my(y),r*dpr,0,TAU);g.fill();
     if(name){g.font='bold '+(10*dpr)+'px system-ui,sans-serif';g.textAlign='center';g.lineWidth=3*dpr;g.strokeStyle='rgba(29,34,48,0.85)';g.strokeText(name,mx(x),my(y)-(r+5)*dpr);g.fillStyle='#fff8e8';g.fillText(name,mx(x),my(y)-(r+5)*dpr);}};
   for(const id in G.B){const b=G.B[id];if(b.built&&b.type!=='bridge')dot(b.zone.x,b.zone.y,'#f3e4c6',2);}
+  for(const br of L.bridges){const bx=G.B[br.id].p.mid.x,by=G.B[br.id].p.mid.y;if(G.B[br.id].built)dot(bx,by,'#c99564',3,'Bridge');else if(isSeen(bx,by))dot(bx,by,'#8a7a66',2.5,'Old bridge');}
   for(const c of G.chunks.values())if(c.poi&&!c.poi.done&&isSeen(c.poi.x,c.poi.y))dot(c.poi.x,c.poi.y,'#fff3a8',2.2);
   const S=L.sites,F=G.factions;if(F.fern.disc)dot(S.fern.x,S.fern.y,'#7be08a',4,'Fernhollow');if(F.thorn.disc)dot(S.thorn.x,S.thorn.y,'#b58be0',4,'Thornbacks');if(F.bandit.disc)dot(S.bandit.x,S.bandit.y,'#e5484d',4,'Rustcloaks');
   if(G.B.outpost.built)dot(G.B.outpost.zone.x,G.B.outpost.zone.y,'#8ecae6',3.5,'Outpost');
   for(const sh of L.shrines)if(G.shrineSeen[sh.i])dot(sh.x,sh.y,G.shrines[sh.i]?'#e9e6df':'#c79bff',4,G.shrines[sh.i]?'Cleansed':'Shrine');
   if(G.lairSeen)dot(L.lair.x,L.lair.y,'#8f2f2a',4.5,G.dragonDead?'Ashen Peak':'Dragon');
+  if(G.ms>=4)for(const c of L.cities)if(G.citySeen[c.i])dot(c.x,c.y,G.cities[c.i]?'#7be0c0':'#e5484d',4.5,c.name);
   dot(HOME.x,HOME.y,'#ef8354',4.5,'City');
   if(R.state!=='none')dot(R.sx,R.sy,'#ff3b30',4,'Raid');
   dot(P.x,P.y,'#ffffff',3.5,'You');
@@ -1870,6 +2129,7 @@ function facPanel(){
     thorn:'Stay outside the rune ring, or pass through without felling gold-banded elder trees, and they leave you alone. Tribute at the border stone: '+costText(TRIBUTE.thorn)+'.',
     bandit:'Hostile by nature: they raid when hostility is 60 or more. Tribute at the red border stone ('+costText(TRIBUTE.bandit)+') buys a long peace; hostility slowly creeps back.'};
   let h='';
+  if(G.ms>=4)desc.bandit+=' They now hold '+citiesLeft()+' of their three cities; conquer them all for lasting peace and tribute.';
   for(const id of ['fern','thorn','bandit','ash']){const f=G.factions[id],st=facState(id);
     if(!f.disc){h+='<div class="fac"><div class="fh"><b>Unknown</b><span class="badge Undiscovered">Undiscovered</span></div><p class="sm">'+hints[id]+'</p></div>';continue;}
     h+='<div class="fac"><div class="fh"><b>'+FAC[id].name+'</b><span class="badge '+st+'">'+st+'</span></div><p class="sm">'+FAC[id].kind+'. '+desc[id]+'</p>'+
@@ -1997,7 +2257,7 @@ function serialize(){
     player:{x:Math.round(P.x),y:Math.round(P.y),hp:Math.round(P.hp),inv:P.inv},up:G.up,wh,B,
     villagers:G.villagers.map(v=>({id:v.id,x:Math.round(v.x),y:Math.round(v.y),job:v.job,carry:v.carry,look:v.look,mi:v.manualIdle?1:0})),
     fog:[...G.fog],mods,pois:G.pois,factions:G.factions,raid:{cd:Math.round(G.raid.state==='none'?G.raid.cd:240)},
-    settings:G.settings,tool:G.tool,toolPaid:G.anvil.paid,weapon:G.weapon,weaponPaid:G.rack.paid,mount:G.mount,mountPaid:G.stable.paid,shrines:G.shrines,shrineSeen:G.shrineSeen,dragonDead:G.dragonDead||undefined,lairSeen:G.lairSeen||undefined,faith:Math.round(G.faith),life:[...G.life],lifeAll:G.lifeAll||undefined,decor:G.decor,pending:G.pending,recruits:G.recruits,tips:G.tips,found:G.found};
+    settings:G.settings,tool:G.tool,toolPaid:G.anvil.paid,weapon:G.weapon,weaponPaid:G.rack.paid,armyStay:G.armyFollow?undefined:true,cities:G.cities,citySeen:G.citySeen,mount:G.mount,mountPaid:G.stable.paid,shrines:G.shrines,shrineSeen:G.shrineSeen,dragonDead:G.dragonDead||undefined,lairSeen:G.lairSeen||undefined,faith:Math.round(G.faith),life:[...G.life],lifeAll:G.lifeAll||undefined,decor:G.decor,pending:G.pending,recruits:G.recruits,tips:G.tips,found:G.found};
 }
 const num=(v,d,a,b)=>Number.isFinite(v)?clamp(v,a,b):d;
 function cleanRes(o){const r=zeroRes();if(o&&typeof o==='object')for(const k of RES)r[k]=Math.floor(num(o[k],0,0,1e7));return r;}
@@ -2014,7 +2274,8 @@ function migrate(d){
   if(d.v<2){d.tool=clamp(Math.floor(num(d.ms,0,0,4)),0,4);d.toolPaid={};d.v=2;}      // v1 tied tool strength to the milestone; keep what the player had
   if(d.v<3){d.lifeAll=true;d.faith=60;d.v=3;}
   if(d.v<4){d.weapon=clamp(Math.floor(num(d.tool,0,0,4)),0,4);d.weaponPaid={};d.v=4;}             // fighting strength used to come from the axe                                        // older worlds were never withered
-  if(d.v<5){d.settings={raids:true};d.v=5;}                                              // the enemy god needs attacks switched on; Menu can turn them off again
+  if(d.v<5){d.settings={raids:true};d.v=5;}
+  if(d.v<7)d.v=7;                                                                           // v6 was the hands-off god experiment; its saves load as a prophet                                              // the enemy god needs attacks switched on; Menu can turn them off again
   return d;}
 function applySave(d){
   d=migrate(validateSave(d));newState(Math.floor(d.seed));mmCache.clear();
@@ -2029,7 +2290,7 @@ function applySave(d){
     if(!b.type)continue;
     if(obj(s.paid))for(const r in b.cost){const n=Math.floor(num(s.paid[r],0,0,b.cost[r]));if(n>0)b.paid[r]=n;}
     b.built=!!s.built;if(b.built&&PILE_RES[b.type])b.pile=Math.floor(num(s.pile,0,0,999));
-    if(b.built&&UP_COST[b.type]){b.lvl=Math.floor(num(s.lvl,1,1,3));if(b.lvl<3&&obj(s.up)){const u=getUpg(b);for(const r in u.cost){const n=Math.floor(num(s.up[r],0,0,u.cost[r]));if(n>0)u.paid[r]=n;}}}}
+    if(b.built&&UP_COST[b.type]){b.lvl=Math.floor(num(s.lvl,1,1,MAX_LVL));if(b.lvl<MAX_LVL&&obj(s.up)){const u=getUpg(b);for(const r in u.cost){const n=Math.floor(num(s.up[r],0,0,u.cost[r]));if(n>0)u.paid[r]=n;}}}}
   if(bpx(P.x,P.y)){P.x=HOME.x+30;P.y=HOME.y+34;}
   if(Array.isArray(d.fog))for(const e of d.fog)if(Array.isArray(e)&&typeof e[0]==='string'&&/^-?\d+,-?\d+$/.test(e[0])&&Number.isFinite(e[1]))G.fog.set(e[0],e[1]&0xffff);
   if(obj(d.mods))for(const k in d.mods){const m=d.mods[k];if(!obj(m))continue;const o={};for(const i in m)if(Number.isFinite(m[i])&&m[i]>G.time)o[i]=m[i];G.mods[k]=o;}
@@ -2041,6 +2302,8 @@ function applySave(d){
   G.mount=Math.floor(num(d.mount,0,0,4));G.stable.cost=MOUNT_COST[G.mount]||null;
   if(G.stable.cost&&obj(d.mountPaid))for(const r in G.stable.cost){const n=Math.floor(num(d.mountPaid[r],0,0,G.stable.cost[r]));if(n>0)G.stable.paid[r]=n;}
   for(let i=0;i<4;i++){G.shrines[i]=Array.isArray(d.shrines)&&d.shrines[i]===true;G.shrineSeen[i]=G.shrines[i]||(Array.isArray(d.shrineSeen)&&d.shrineSeen[i]===true);}
+  G.armyFollow=d.armyStay!==true;
+  for(let i=0;i<3;i++){G.cities[i]=Array.isArray(d.cities)&&d.cities[i]===true;G.citySeen[i]=G.cities[i]||(Array.isArray(d.citySeen)&&d.citySeen[i]===true);}
   G.dragonDead=d.dragonDead===true;G.lairSeen=d.lairSeen===true||G.dragonDead;
   G.weapon=Math.floor(num(d.weapon,0,0,4));G.rack.cost=WEAPON_COST[G.weapon]||null;
   if(G.rack.cost&&obj(d.weaponPaid))for(const r in G.rack.cost){const n=Math.floor(num(d.weaponPaid[r],0,0,G.rack.cost[r]));if(n>0)G.rack.paid[r]=n;}
