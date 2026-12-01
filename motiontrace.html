@@ -35,6 +35,7 @@ button:focus-visible,input:focus-visible{outline:2px solid #4cc9f0;outline-offse
 @keyframes pulse{from{opacity:.9;transform:scale(1)}to{opacity:0;transform:scale(1.2)}}
 @media (prefers-reduced-motion:reduce){#rec.live::after{animation:none;opacity:.8}#rec .core{transition:none}}
 .spark{width:min(100%,440px)}
+@media (max-height:720px){#recv.on{gap:12px;padding-top:calc(var(--sat) + 66px)}.spark canvas{height:60px}#rec{width:min(42vw,150px)}.hint{font-size:13px}}
 .spark canvas{display:block;width:100%;height:86px;background:var(--panel);border:1px solid var(--line);border-radius:12px}
 .legend{display:flex;gap:14px;justify-content:center;font-size:13px;color:var(--mute);margin-top:8px}
 .legend i{display:inline-block;width:10px;height:3px;border-radius:2px;vertical-align:middle;margin-right:5px}
@@ -89,7 +90,11 @@ li.off .nm{color:var(--mute)}
 .dlg .box{background:var(--panel);border:1px solid var(--line);border-radius:18px;padding:20px;max-width:340px;width:100%}
 .dlg h2{margin:0 0 6px;font-size:19px}
 .dlg p{margin:0;color:var(--mute);font-size:15px}
-.dlg .row{display:flex;gap:10px;justify-content:flex-end;margin-top:8px}
+.dlg .row{display:flex;gap:10px;justify-content:flex-end;margin-top:8px;flex-wrap:wrap}
+.fld{display:flex;align-items:center;gap:10px;margin-top:14px;font-size:15px}
+.fld input{width:90px;height:44px;border-radius:10px;border:1px solid var(--line);background:var(--panel2);color:var(--ink);font:inherit;font-size:16px;padding:0 10px;text-align:right}
+.small{font-size:13px!important;margin-top:8px!important}
+#calBtn{color:var(--mute)}
 .toast{position:fixed;z-index:15;left:50%;transform:translateX(-50%);bottom:calc(var(--sab) + 18px);background:var(--ink);color:var(--bg);border-radius:14px;padding:10px 10px 10px 16px;display:flex;align-items:center;gap:12px;font-size:14px;max-width:calc(100% - 28px);box-shadow:0 8px 30px #0008}
 .toast button{font-weight:700;padding:6px 10px;border-radius:9px;background:#0001}
 </style>
@@ -114,6 +119,7 @@ li.off .nm{color:var(--mute)}
     <div class="legend"><span><i style="background:#ff6b6b"></i>East</span><span><i style="background:#4cc9f0"></i>North</span><span><i style="background:#ffd166"></i>Up</span></div>
   </div>
   <p class="hint">Hold still for a beat, make the movement briskly, hold still again. Keep the screen facing you and avoid twisting the phone — short pauses between strokes keep the shape accurate.</p>
+  <button id="calBtn" class="chip">Size calibration · ×1.00</button>
   <div id="sensor">Sensors start on your first tap.</div>
 </section>
 
@@ -122,7 +128,7 @@ li.off .nm{color:var(--mute)}
   <div class="hud">
     <div class="seg" id="views"><button data-v="face" class="on">Face</button><button data-v="iso">3D</button><button data-v="top">Top</button><button data-v="side">Side</button></div>
     <div class="hrow"><div class="seg" id="mode"><button data-m="motion">Motion</button><button data-m="pointer">Pointer</button></div><div class="seg"><button id="flat" aria-pressed="false">Flatten</button></div></div>
-    <div class="seg" id="drift" aria-label="Drift correction"><span class="lab">Drift</span><button data-l="-1">Auto</button><button data-l="0">Off</button><button data-l="1">Low</button><button data-l="2">Med</button><button data-l="3">High</button></div>
+    <div class="seg" id="drift" aria-label="Drift correction"><span class="lab">Drift</span><button data-l="0">Off</button><button data-l="1">Low</button><button data-l="2">Med</button><button data-l="3">High</button></div>
     <div id="scale"></div>
   </div>
   <div id="empty" class="empty" hidden>
@@ -154,6 +160,15 @@ li.off .nm{color:var(--mute)}
     <div class="row"><button id="dno" class="pill">Cancel</button><button id="dyes" class="pill red">Delete all</button></div>
   </div>
 </div>
+<div id="cal" class="dlg" hidden role="dialog" aria-modal="true" aria-labelledby="calT">
+  <div class="box">
+    <h2 id="calT">Size calibration</h2>
+    <p>Phones differ in how their motion sensors report movement. Measure once to correct sizes: hold still, slide the phone in a straight line by an exact distance — along a ruler or table edge — hold still, then tap stop.</p>
+    <label class="fld">Distance <input id="calDist" type="number" inputmode="decimal" min="5" max="200" value="30"> cm</label>
+    <p id="calF" class="small"></p>
+    <div class="row wrap"><button id="calReset" class="pill">Reset</button><button id="calX" class="pill">Cancel</button><button id="calGo" class="pill red">Start</button></div>
+  </div>
+</div>
 <div id="toast" class="toast" hidden role="status"><span></span><button hidden></button></div>
 
 <script>
@@ -168,10 +183,11 @@ const fmtLen = m => m < 0.01 ? (m*1000).toFixed(0)+' mm' : m < 1 ? (m*100).toFix
 const norm = v => { const l = Math.hypot(v[0], v[1], v[2]) || 1; return [v[0]/l, v[1]/l, v[2]/l]; };
 
 /* ---------- storage ---------- */
-let traces = [], drift = -1, mode = 'motion', flat = false;
+let traces = [], drift = 1, scale = 1, mode = 'motion', flat = false;
 try { traces = JSON.parse(localStorage.getItem(KEY)) || []; } catch (e) { traces = []; }
 try { const o = JSON.parse(localStorage.getItem('motiontrace.opts')) || {}; if (o.mode === 'pointer') mode = 'pointer'; flat = !!o.flat; } catch (e) {}
-try { const d = +localStorage.getItem(DKEY); if (d >= -1 && d <= 3 && localStorage.getItem(DKEY) !== null) drift = d; } catch (e) {}
+try { const d = +localStorage.getItem(DKEY); if (d >= 0 && d <= 3 && localStorage.getItem(DKEY) !== null) drift = d;
+  const sc = +localStorage.getItem('motiontrace.scale'); if (sc >= 0.25 && sc <= 4) scale = sc; } catch (e) {}
 function save() {
   try { localStorage.setItem(KEY, JSON.stringify(traces)); }
   catch (e) { toast('Could not save — browser storage is full or blocked'); }
@@ -263,21 +279,22 @@ function onMotion(e) {
 }
 
 /* ---------- recording ---------- */
-$('#rec').onclick = async () => {
-  if (rec) { stopRec(); return; }
-  if (!(await startSensors())) return;
+let calD = 0;                                   // >0: the next recording is a size calibration over calD metres
+$('#rec').onclick = () => { if (rec) stopRec(); else startRec(); };
+async function startRec() {
+  if (!(await startSensors())) { calD = 0; return; }
   rec = { t0: performance.now() / 1000, s: [], gz: 0, gn: 0, vd: [0, 0, 0], ud: [0, 0, 0], gmode: false };
   $('#rec').classList.add('live'); $('#rec').setAttribute('aria-label', 'Stop recording');
-  $('#state').textContent = 'Recording — tap to stop';
+  $('#state').textContent = calD ? `Calibrating — move ${Math.round(calD * 100)} cm in a straight line, hold still, tap stop` : 'Recording — tap to stop';
   navigator.vibrate && navigator.vibrate(25);
   try { wake = await navigator.wakeLock.request('screen'); } catch (e) {}
   setTimeout(() => {
     if (rec && rec.s.length === 0) {
-      rec = null; idleUI();
+      rec = null; calD = 0; idleUI();
       setSensor('No motion data arrived. Use a phone, and open the page over HTTPS.', true);
     }
   }, 1500);
-};
+}
 function idleUI() {
   $('#rec').classList.remove('live'); $('#rec').setAttribute('aria-label', 'Start recording');
   $('#state').textContent = 'Tap to record';
@@ -287,6 +304,7 @@ function stopRec() {
   const r = rec; rec = null; idleUI();
   navigator.vibrate && navigator.vibrate([15, 40, 15]);
   const raw = buildRaw(r);
+  if (calD) { finishCal(raw); return; }
   if (!raw) { toast('Too short — nothing saved'); return; }
   const t = addTrace({ raw, vd: norm(r.vd[0] || r.vd[1] || r.vd[2] ? r.vd : [0, 1, 0]), ud: norm(r.ud[0] || r.ud[1] || r.ud[2] ? r.ud : [0, 0, 1]) });
   const p = getP(t);
@@ -320,6 +338,25 @@ function buildRaw(r) {
   }
   return { fs, a, g: r.gmode, o };
 }
+function finishCal(raw) {
+  const D = calD; calD = 0;
+  const p = raw && processRaw(raw, 1);
+  const m = p ? Math.hypot(...p.pts[p.pts.length - 1].slice(1)) : 0;
+  if (m < 0.03) { toast('Calibration failed — no clear movement. Try again.'); return; }
+  const f = clamp(D / m, 0.25, 4);
+  scale = f; try { localStorage.setItem('motiontrace.scale', f); } catch (e) {}
+  updateCalBtn();
+  toast(`Calibrated: measured ${fmtLen(m)} for ${fmtLen(D)} → sizes ×${f.toFixed(2)}`);
+}
+function updateCalBtn() { $('#calBtn').textContent = `Size calibration · ×${scale.toFixed(2)}`; }
+$('#calBtn').onclick = () => { if (!rec) { $('#calF').textContent = `Current correction: ×${scale.toFixed(2)}`; $('#cal').hidden = false; } };
+$('#calX').onclick = () => $('#cal').hidden = true;
+$('#calReset').onclick = () => { scale = 1; try { localStorage.removeItem('motiontrace.scale'); } catch (e) {} updateCalBtn(); $('#cal').hidden = true; toast('Size correction reset to ×1.00'); };
+$('#calGo').onclick = () => {
+  const cm = parseFloat($('#calDist').value);
+  if (!(cm >= 5 && cm <= 200)) { $('#calDist').focus(); return; }
+  calD = cm / 100; $('#cal').hidden = true; startRec();
+};
 function addTrace(o) {
   const used = new Set(traces.map(t => t.color));
   const n = traces.reduce((m, t) => Math.max(m, t.n || 0), 0) + 1;
@@ -346,6 +383,20 @@ function detectStill(S, A, fs, b0) {
     if (!still[i]) { i++; continue; }
     let e = i; while (e + 1 < n && still[e + 1]) e++;
     if (i > 0 && e < n - 1 && t(e) - t(i) < 0.2) for (let k = i; k <= e; k++) still[k] = false;
+    i = e + 1;
+  }
+  // Velocity check: a real stop is preceded by slowing down. If the speed integrated since the last stop is
+  // still high, the quiet stretch is steady-speed motion (zero acceleration), not a pause.
+  const cs = A.filter((_, i) => still[i]);
+  const bq = cs.length > 10 ? [0, 1, 2].map(k => cs.reduce((q, v) => q + v[k], 0) / cs.length) : b0;
+  let vel = [0, 0, 0], peak = 0;
+  const add = i => { for (let k = 0; k < 3; k++) vel[k] += (A[i][k] - bq[k]) / fs; peak = Math.max(peak, Math.hypot(vel[0], vel[1], vel[2])); };
+  for (let i = 0; i < n;) {
+    if (!still[i]) { add(i); i++; continue; }
+    let e = i; while (e + 1 < n && still[e + 1]) e++;
+    const sp = Math.hypot(vel[0], vel[1], vel[2]);
+    if (i > 0 && e < n - 1 && sp > 0.12 && sp > 0.6 * peak) { for (let k = i; k <= e; k++) { still[k] = false; add(k); } }
+    else { vel = [0, 0, 0]; peak = 0; }
     i = e + 1;
   }
   return still;
@@ -390,7 +441,8 @@ function smoothPath(A, still, fs, pri) {
   return Xs.map(x => [x[0][0], x[1][0], x[2][0]]);
 }
 
-const PRI = [null, { sv: 1.5, sp: 2, qb: 0.2 }, { sv: 0.8, sp: 1, qb: 0.3 }, { sv: 0.4, sp: 0.5, qb: 0.5 }];
+// tuned on simulated strokes of 10–60 cm for shape error AND true size (no shrinking)
+const PRI = [null, { sv: 2, sp: 3, qb: 0.15 }, { sv: 4, sp: 3, qb: 0.3 }, { sv: 1, sp: 1.5, qb: 0.4 }];
 function processRaw(r, level) {
   const fs = r.fs, S = r.a, n = S.length; if (n < 10) return null;
   const t = S.map((_, i) => i / fs);
@@ -399,11 +451,7 @@ function processRaw(r, level) {
   let b0 = [0, 0, 0];
   if (r.g) { const zs = A.map(v => v[2]).sort((p, q) => p - q); b0 = [0, 0, zs[n >> 1]]; }
   const still = detectStill(S, A, fs, b0);
-  if (level < 0) {                             // Auto: longer continuous movement -> stronger priors
-    let longest = 0;
-    for (let i = 0; i < n;) { if (still[i]) { i++; continue; } let e = i; while (e + 1 < n && !still[e + 1]) e++; longest = Math.max(longest, t[e] - t[i]); i = e + 1; }
-    level = longest < 2.5 ? 1 : 2;
-  }
+  if (level < 0) level = 1;
   const sv = A.filter((_, i) => still[i]);
   const bias = sv.length >= 5 ? [0, 1, 2].map(k => sv.reduce((q, v) => q + v[k], 0) / sv.length) : b0;
   A.forEach(v => { v[0] -= bias[0]; v[1] -= bias[1]; v[2] -= bias[2]; });
@@ -447,14 +495,16 @@ function flatten(p) {
 }
 const cache = new Map();
 function getP(t) {
-  const k = [t.id, mode, drift, flat].join(':');
+  const k = [t.id, mode, drift, flat, scale].join(':');
   if (cache.has(k)) return cache.get(k);
   let p = mode === 'pointer' ? (t.raw ? pointerPath(t.raw) : null)
         : t.raw ? processRaw(t.raw, drift) : t.pts ? { pts: t.pts, len: t.len, dur: t.dur } : null;
+  if (p && mode === 'motion' && t.raw && scale !== 1)
+    p = { pts: p.pts.map(q => [q[0], q[1] * scale, q[2] * scale, q[3] * scale]), len: p.len * scale, dur: p.dur };
   if (p && flat && p.pts.length > 3) p = flatten(p);
   cache.set(k, p); return p;
 }
-window.MotionTrace = { processRaw };
+window.MotionTrace = { processRaw, PRI };
 
 /* ---------- live sparkline ---------- */
 const sp = $('#spark'), sctx = sp.getContext('2d');
@@ -715,7 +765,7 @@ function loop(now) {
   play.last = now;
   requestAnimationFrame(loop);
 }
-markDrift(); markOpts(); updateBadge(); renderList(); computeFit();
+markDrift(); markOpts(); updateCalBtn(); updateBadge(); renderList(); computeFit();
 requestAnimationFrame(loop);
 }
 </script>
