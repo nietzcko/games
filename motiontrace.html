@@ -48,6 +48,8 @@ button:focus-visible,input:focus-visible{outline:2px solid #4cc9f0;outline-offse
 .seg{display:flex;background:var(--panel);border:1px solid var(--line);border-radius:11px;padding:3px}
 .seg button{height:34px;padding:0 12px;border-radius:8px;font-size:14px;color:var(--mute)}
 .seg button.on{background:var(--panel2);color:var(--ink)}
+.seg .lab{font-size:12.5px;color:var(--mute);align-self:center;padding:0 6px 0 8px}
+#drift button{height:30px;padding:0 9px;font-size:13px}
 #scale{font-size:13px;color:var(--mute);pointer-events:none}
 .empty{position:absolute;left:0;right:0;top:34%;text-align:center;padding:0 24px}
 .empty p{margin:0 0 6px}
@@ -110,14 +112,15 @@ li.off .nm{color:var(--mute)}
     <canvas id="spark"></canvas>
     <div class="legend"><span><i style="background:#ff6b6b"></i>East</span><span><i style="background:#4cc9f0"></i>North</span><span><i style="background:#ffd166"></i>Up</span></div>
   </div>
-  <p class="hint">Hold the phone still for a moment before and after you move it — the pauses are what let the app cancel sensor drift.</p>
+  <p class="hint">Hold still for a beat, make the movement briskly, hold still again. Keep the screen facing you and avoid twisting the phone — short pauses between strokes keep the shape accurate.</p>
   <div id="sensor">Sensors start on your first tap.</div>
 </section>
 
 <section id="viewv" class="view" aria-label="3D viewer">
   <canvas id="cv"></canvas>
   <div class="hud">
-    <div class="seg" id="views"><button data-v="iso" class="on">3D</button><button data-v="top">Top</button><button data-v="front">Front</button><button data-v="side">Side</button></div>
+    <div class="seg" id="views"><button data-v="face" class="on">Face</button><button data-v="iso">3D</button><button data-v="top">Top</button><button data-v="side">Side</button></div>
+    <div class="seg" id="drift" aria-label="Drift correction"><span class="lab">Drift</span><button data-l="-1">Auto</button><button data-l="0">Off</button><button data-l="1">Low</button><button data-l="2">Med</button><button data-l="3">High</button></div>
     <div id="scale"></div>
   </div>
   <div id="empty" class="empty" hidden>
@@ -155,14 +158,17 @@ li.off .nm{color:var(--mute)}
 {
 const $ = s => document.querySelector(s);
 const PAL = ['#ff5d5d','#4cc9f0','#ffd166','#7ae582','#c77dff','#ff9f1c','#f72585','#90e0ef','#b5e48c','#e0aaff','#ffffff','#f4a261'];
-const KEY = 'motiontrace.v1';
+const KEY = 'motiontrace.v1', DKEY = 'motiontrace.drift';
+const FC = [0, 0.1, 0.25, 0.5];           // high-pass cutoff (Hz) on velocity per drift level
 const esc = s => String(s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
 const fmtLen = m => m < 0.01 ? (m*1000).toFixed(0)+' mm' : m < 1 ? (m*100).toFixed(m < 0.1 ? 1 : 0)+' cm' : m.toFixed(2)+' m';
+const norm = v => { const l = Math.hypot(v[0], v[1], v[2]) || 1; return [v[0]/l, v[1]/l, v[2]/l]; };
 
 /* ---------- storage ---------- */
-let traces = [];
+let traces = [], drift = -1;
 try { traces = JSON.parse(localStorage.getItem(KEY)) || []; } catch (e) { traces = []; }
+try { const d = +localStorage.getItem(DKEY); if (d >= -1 && d <= 3 && localStorage.getItem(DKEY) !== null) drift = d; } catch (e) {}
 function save() {
   try { localStorage.setItem(KEY, JSON.stringify(traces)); }
   catch (e) { toast('Could not save — browser storage is full or blocked'); }
@@ -189,7 +195,7 @@ function setView(v) {
   $('#icoCube').toggleAttribute('hidden', v !== 'rec');
   $('#icoRec').toggleAttribute('hidden', v === 'rec');
   $('#sw').setAttribute('aria-label', v === 'rec' ? 'Open 3D viewer' : 'Back to recorder');
-  if (v === 'viewer') { renderList(); computeFit(); draw(); }
+  if (v === 'viewer') { renderList(); computeFit(); setCam(camMode); }
 }
 $('#sw').onclick = () => {
   if (rec) { toast('Stop the recording first'); return; }
@@ -198,7 +204,7 @@ $('#sw').onclick = () => {
 function updateBadge() { const b = $('#badge'); b.textContent = traces.length; b.hidden = !traces.length; }
 
 /* ---------- sensors ---------- */
-let sensorsOn = false, lastT = 0, rate = 0, ori = null, grav = null, rec = null, wake = null;
+let sensorsOn = false, lastT = 0, rate = 0, ori = null, rec = null, wake = null;
 const live = []; let sparkDirty = true;
 function setSensor(msg, warn) { const s = $('#sensor'); s.textContent = msg; s.classList.toggle('warn', !!warn); }
 if (!window.isSecureContext) setSensor('This page is not on HTTPS, so most phones will block motion sensors. Host it on an https:// address.', true);
@@ -222,33 +228,34 @@ async function startSensors() {
 }
 function onOri(e) { if (e.beta != null) ori = { a: e.alpha || 0, b: e.beta || 0, g: e.gamma || 0 }; }
 
-// Device frame -> earth frame (W3C DeviceOrientation rotation matrix, Z-X'-Y'')
-function toWorld(o, x, y, z) {
+// Device -> earth rotation matrix (W3C DeviceOrientation, Z-X'-Y'')
+function rotM(o) {
   const d = Math.PI / 180, A = o.a*d, B = o.b*d, G = o.g*d;
   const cA = Math.cos(A), sA = Math.sin(A), cB = Math.cos(B), sB = Math.sin(B), cG = Math.cos(G), sG = Math.sin(G);
-  return [
-    (cA*cG - sA*sB*sG)*x - cB*sA*y + (cG*sA*sB + cA*sG)*z,
-    (cG*sA + cA*sB*sG)*x + cA*cB*y + (sA*sG - cA*cG*sB)*z,
-    -cB*sG*x + sB*y + cB*cG*z
-  ];
+  return [[cA*cG - sA*sB*sG, -cB*sA, cG*sA*sB + cA*sG],
+          [cG*sA + cA*sB*sG,  cA*cB, sA*sG - cA*cG*sB],
+          [-cB*sG,            sB,    cB*cG]];
 }
+const mul = (R, x, y, z) => [R[0][0]*x + R[0][1]*y + R[0][2]*z, R[1][0]*x + R[1][1]*y + R[1][2]*z, R[2][0]*x + R[2][1]*y + R[2][2]*z];
+
 function onMotion(e) {
   const now = performance.now() / 1000;
   if (lastT) { const dt = now - lastT; if (dt > 0 && dt < 0.5) rate = rate ? rate*0.95 + 0.05/dt : 1/dt; }
   lastT = now;
-  let x, y, z; const a = e.acceleration;
-  if (a && a.x != null) { x = a.x; y = a.y; z = a.z; }
-  else {
-    const g = e.accelerationIncludingGravity; if (!g || g.x == null) return;
-    if (!grav) grav = [g.x, g.y, g.z];
-    grav = grav.map((v, i) => v*0.92 + [g.x, g.y, g.z][i]*0.08);
-    x = g.x - grav[0]; y = g.y - grav[1]; z = g.z - grav[2];
-  }
-  const w = ori ? toWorld(ori, x, y, z) : [x, y, z];
+  const R = ori ? rotM(ori) : null, W = (x, y, z) => R ? mul(R, x, y, z) : [x, y, z];
+  const a = e.acceleration, g = e.accelerationIncludingGravity;
+  const hasA = a && a.x != null, hasG = g && g.x != null;
+  if (!hasA && !hasG) return;
+  const w = hasA ? W(a.x, a.y, a.z) : W(g.x, g.y, g.z);
   const rr = e.rotationRate;
   const rot = rr && rr.alpha != null ? Math.hypot(rr.alpha, rr.beta, rr.gamma) : -1;
-  live.push(w); if (live.length > 200) live.shift();
-  if (rec) rec.s.push([now - rec.t0, w[0], w[1], w[2], rot]);
+  live.push(hasA ? w : [w[0], w[1], w[2] - Math.sign(w[2]) * 9.81]); if (live.length > 200) live.shift();
+  if (rec) {
+    rec.s.push([now - rec.t0, w[0], w[1], w[2], rot]);
+    rec.gmode = !hasA;
+    if (hasG && R) { rec.gz += mul(R, g.x, g.y, g.z)[2]; rec.gn++; }
+    if (R) { for (let k = 0; k < 3; k++) { rec.vd[k] -= R[k][2]; rec.ud[k] += R[k][1]; } }
+  }
   sparkDirty = true;
 }
 
@@ -256,7 +263,7 @@ function onMotion(e) {
 $('#rec').onclick = async () => {
   if (rec) { stopRec(); return; }
   if (!(await startSensors())) return;
-  rec = { t0: performance.now() / 1000, s: [] };
+  rec = { t0: performance.now() / 1000, s: [], gz: 0, gn: 0, vd: [0, 0, 0], ud: [0, 0, 0], gmode: false };
   $('#rec').classList.add('live'); $('#rec').setAttribute('aria-label', 'Stop recording');
   $('#state').textContent = 'Recording — tap to stop';
   navigator.vibrate && navigator.vibrate(25);
@@ -276,84 +283,111 @@ function idleUI() {
 function stopRec() {
   const r = rec; rec = null; idleUI();
   navigator.vibrate && navigator.vibrate([15, 40, 15]);
-  const res = processRec(r.s);
-  if (!res) { toast('Too short — nothing saved'); return; }
-  addTrace(res);
-  toast(`Saved ${traces[traces.length-1].name} · ${fmtLen(res.len)} path`, 'View', () => setView('viewer'));
+  const raw = buildRaw(r);
+  if (!raw) { toast('Too short — nothing saved'); return; }
+  const t = addTrace({ raw, vd: norm(r.vd[0] || r.vd[1] || r.vd[2] ? r.vd : [0, 1, 0]), ud: norm(r.ud[0] || r.ud[1] || r.ud[2] ? r.ud : [0, 0, 1]) });
+  const p = getP(t);
+  toast(`Saved ${t.name} · ${p ? fmtLen(p.len) : '0 cm'} path`, 'View', () => setView('viewer'));
 }
-function addTrace(res) {
+
+// Resample to a steady 60 Hz grid, drop the stop-tap jolt, fix browsers that report flipped axes.
+function buildRaw(r) {
+  let s = r.s; if (s.length < 10) return null;
+  const tEnd = s[s.length - 1][0] - 0.2;
+  s = s.filter(x => x[0] <= tEnd);
+  if (s.length < 10) return null;
+  // Spec: at rest accelerationIncludingGravity points UP (+9.8 on earth z). Some browsers (iOS) report it inverted.
+  const flip = r.gn > 5 && r.gz / r.gn < 0 ? -1 : 1;
+  const fs = 60, t0 = s[0][0], N = Math.floor((s[s.length - 1][0] - t0) * fs) + 1, a = [];
+  for (let k = 0, j = 0; k < N; k++) {
+    const tk = t0 + k / fs;
+    while (j < s.length - 2 && s[j + 1][0] < tk) j++;
+    const p = s[j], q = s[j + 1], u = clamp((tk - p[0]) / ((q[0] - p[0]) || 1), 0, 1);
+    a.push([1, 2, 3].map(c => +((p[c] + (q[c] - p[c]) * u) * flip).toFixed(3)).concat(+Math.max(p[4], q[4]).toFixed(1)));
+  }
+  return { fs, a, g: r.gmode };
+}
+function addTrace(o) {
   const used = new Set(traces.map(t => t.color));
   const n = traces.reduce((m, t) => Math.max(m, t.n || 0), 0) + 1;
   const color = PAL.find(c => !used.has(c)) || PAL[(n - 1) % PAL.length];
-  traces.push({ id: Date.now().toString(36) + Math.random().toString(36).slice(2, 6), n, name: 'Trace ' + n, color, at: Date.now(), dur: res.dur, len: res.len, pts: res.pts });
-  save(); updateBadge();
+  const t = Object.assign({ id: Date.now().toString(36) + Math.random().toString(36).slice(2, 6), n, name: 'Trace ' + n, color, at: Date.now() }, o);
+  traces.push(t); save(); updateBadge();
+  return t;
 }
 
-// Turn world-frame acceleration samples into a position path.
-// Bias removal from still moments + zero-velocity updates with linear drift correction per moving segment.
-function processRec(s) {
-  const n = s.length; if (n < 10) return null;
-  const t = s.map(r => r[0]);
-  const A = s.map((_, i) => {
-    let x = 0, y = 0, z = 0, c = 0;
-    for (let j = Math.max(0, i-2); j <= Math.min(n-1, i+2); j++) { x += s[j][1]; y += s[j][2]; z += s[j][3]; c++; }
-    return [x/c, y/c, z/c];
-  });
-  const hasRot = s.some(r => r[4] >= 0);
-  let still = new Array(n).fill(false);
-  for (let i = 0, lo = 0, hi = 0; i < n; i++) {
-    while (t[lo] < t[i] - 0.08) lo++;
-    while (hi < n - 1 && t[hi+1] <= t[i] + 0.08) hi++;
-    let m = 0, r = 0;
-    for (let j = lo; j <= hi; j++) { m = Math.max(m, Math.hypot(A[j][0], A[j][1], A[j][2])); r = Math.max(r, s[j][4]); }
-    still[i] = m < 0.35 && (!hasRot || r < 25);
-  }
-  // drop short still runs in the middle (could be constant-velocity motion)
-  for (let i = 0; i < n;) {
-    if (!still[i]) { i++; continue; }
-    let e = i; while (e + 1 < n && still[e+1]) e++;
-    if (i > 0 && e < n - 1 && t[e] - t[i] < 0.3) for (let k = i; k <= e; k++) still[k] = false;
-    i = e + 1;
-  }
-  // bias from still samples
-  const sv = A.filter((_, i) => still[i]);
-  if (sv.length >= 5) {
-    const b = [0, 1, 2].map(k => sv.reduce((q, v) => q + v[k], 0) / sv.length);
-    A.forEach(v => { v[0] -= b[0]; v[1] -= b[1]; v[2] -= b[2]; });
-  }
-  // velocity
-  const V = [[0, 0, 0]];
-  for (let i = 1; i < n; i++) {
-    const dt = clamp(t[i] - t[i-1], 0, 0.1);
-    if (still[i]) V.push([0, 0, 0]);
-    else { const p = V[i-1]; V.push([0, 1, 2].map(k => p[k] + (A[i-1][k] + A[i][k]) / 2 * dt)); }
-  }
-  // ZUPT: each moving segment must end at rest -> remove linear velocity drift
+/* ---------- reconstruction: acceleration -> path ---------- */
+function highpass(x, fc, fs) {                 // zero-phase 2nd-order Butterworth, zero-padded (we start and end at rest)
+  const w0 = 2 * Math.PI * fc / fs, c = Math.cos(w0), al = Math.sin(w0) / (2 * Math.SQRT1_2), a0 = 1 + al;
+  const b0 = (1 + c) / 2 / a0, b1 = -(1 + c) / a0, a1 = -2 * c / a0, a2 = (1 - al) / a0;
+  const run = s => { const y = new Array(s.length); let x1 = 0, x2 = 0, y1 = 0, y2 = 0;
+    for (let i = 0; i < s.length; i++) { const v = b0*s[i] + b1*x1 + b0*x2 - a1*y1 - a2*y2; x2 = x1; x1 = s[i]; y2 = y1; y1 = v; y[i] = v; } return y; };
+  const pad = Math.ceil(fs * 1.5 / fc), z = new Array(pad).fill(0);
+  return run(run(z.concat(x, z)).reverse()).reverse().slice(pad, pad + x.length);
+}
+function dedrift(V, still, t) {                // each moving stretch starts and ends at rest: remove linear velocity error
+  const n = V.length;
   for (let i = 1; i < n;) {
     if (still[i]) { i++; continue; }
-    const s0 = i - 1; let e = i; while (e + 1 < n && !still[e+1]) e++;
-    const ve = V[e].slice(), span = (t[e] - t[s0]) || 1;
-    for (let k = i; k <= e; k++) { const f = (t[k] - t[s0]) / span; for (let c = 0; c < 3; c++) V[k][c] -= ve[c] * f; }
+    const s0 = i - 1; let e = i; while (e + 1 < n && !still[e + 1]) e++;
+    const vs = V[s0].slice(), ve = V[e].slice(), span = (t[e] - t[s0]) || 1;
+    for (let k = s0; k <= e; k++) { const f = (t[k] - t[s0]) / span; for (let c = 0; c < 3; c++) V[k][c] -= vs[c] * (1 - f) + ve[c] * f; }
     i = e + 1;
   }
-  // position
-  const P = [[0, 0, 0]];
-  for (let i = 1; i < n; i++) {
-    const dt = clamp(t[i] - t[i-1], 0, 0.1), p = P[i-1];
-    P.push([0, 1, 2].map(k => p[k] + (V[i-1][k] + V[i][k]) / 2 * dt));
-  }
-  // trim idle head/tail
-  let a = still.indexOf(false); if (a < 0) a = 0; a = Math.max(0, a - 1);
-  let b = still.lastIndexOf(false); if (b < 0) b = n - 1; b = Math.min(n - 1, b + 1);
-  const o = P[a], t0 = t[a], step = Math.max(1, Math.ceil((b - a + 1) / 3000));
-  const pts = []; let len = 0;
-  for (let i = a; i <= b; i += step) pts.push(i);
-  if (pts[pts.length - 1] !== b) pts.push(b);
-  const out = pts.map(i => [+(t[i] - t0).toFixed(3), +(P[i][0] - o[0]).toFixed(4), +(P[i][1] - o[1]).toFixed(4), +(P[i][2] - o[2]).toFixed(4)]);
-  for (let i = 1; i < out.length; i++) len += Math.hypot(out[i][1] - out[i-1][1], out[i][2] - out[i-1][2], out[i][3] - out[i-1][3]);
-  if (out.length < 2) return null;
-  return { pts: out, len, dur: out[out.length - 1][0] };
 }
+function processRaw(r, level) {
+  const fs = r.fs, S = r.a, n = S.length; if (n < 10) return null;
+  const dt = 1 / fs, t = S.map((_, i) => i * dt);
+  const A = S.map((_, i) => { let x = 0, y = 0, z = 0, c = 0;
+    for (let j = Math.max(0, i - 2); j <= Math.min(n - 1, i + 2); j++) { x += S[j][0]; y += S[j][1]; z += S[j][2]; c++; } return [x/c, y/c, z/c]; });
+  let b0 = [0, 0, 0];
+  if (r.g) { const zs = A.map(v => v[2]).sort((p, q) => p - q); b0 = [0, 0, zs[n >> 1]]; }
+  const hasRot = S.some(v => v[3] >= 0), w = Math.round(fs * 0.08), M = [], Q = [];
+  for (let i = 0; i < n; i++) { let m = 0, q = 0;
+    for (let j = Math.max(0, i - w); j <= Math.min(n - 1, i + w); j++) { m = Math.max(m, Math.hypot(A[j][0] - b0[0], A[j][1] - b0[1], A[j][2] - b0[2])); q = Math.max(q, S[j][3]); }
+    M.push(m); Q.push(q); }
+  const pct = (arr, p) => { const s = arr.slice().sort((x, y) => x - y); return s[Math.floor(p * (s.length - 1))]; };
+  const thA = clamp(pct(M, 0.15) * 2.5, 0.2, 0.6), thR = clamp(pct(Q, 0.15) * 2.5, 8, 40);
+  const still = M.map((m, i) => m < thA && (!hasRot || Q[i] < thR));
+  for (let i = 0; i < n;) {                    // short pauses mid-stroke are probably constant-speed motion
+    if (!still[i]) { i++; continue; }
+    let e = i; while (e + 1 < n && still[e + 1]) e++;
+    if (i > 0 && e < n - 1 && t[e] - t[i] < 0.25) for (let k = i; k <= e; k++) still[k] = false;
+    i = e + 1;
+  }
+  if (level < 0) {                             // Auto: longer continuous movement -> stronger drift removal
+    let longest = 0;
+    for (let i = 0; i < n;) { if (still[i]) { i++; continue; } let e = i; while (e + 1 < n && !still[e + 1]) e++; longest = Math.max(longest, t[e] - t[i]); i = e + 1; }
+    level = longest < 2.5 ? 1 : longest < 5 ? 2 : 3;
+  }
+  const sv = A.filter((_, i) => still[i]);
+  const bias = sv.length >= 5 ? [0, 1, 2].map(k => sv.reduce((q, v) => q + v[k], 0) / sv.length) : b0;
+  A.forEach(v => { v[0] -= bias[0]; v[1] -= bias[1]; v[2] -= bias[2]; });
+  const V = [[0, 0, 0]];
+  for (let i = 1; i < n; i++) { const p = V[i - 1]; V.push(still[i] ? [0, 0, 0] : [0, 1, 2].map(k => p[k] + (A[i-1][k] + A[i][k]) / 2 * dt)); }
+  dedrift(V, still, t);
+  if (FC[level] > 0) {
+    for (let k = 0; k < 3; k++) { const h = highpass(V.map(v => v[k]), FC[level], fs); V.forEach((v, i) => v[k] = still[i] ? 0 : h[i]); }
+    dedrift(V, still, t);
+  }
+  const P = [[0, 0, 0]];
+  for (let i = 1; i < n; i++) { const p = P[i - 1]; P.push([0, 1, 2].map(k => p[k] + (V[i-1][k] + V[i][k]) / 2 * dt)); }
+  let a = still.indexOf(false); a = a < 0 ? 0 : Math.max(0, a - 1);
+  let b = still.lastIndexOf(false); b = b < 0 ? n - 1 : Math.min(n - 1, b + 1);
+  if (b - a < 2) { a = 0; b = n - 1; }
+  const o = P[a], pts = []; let len = 0;
+  for (let i = a; i <= b; i++) pts.push([+(t[i] - t[a]).toFixed(3), +(P[i][0] - o[0]).toFixed(4), +(P[i][1] - o[1]).toFixed(4), +(P[i][2] - o[2]).toFixed(4)]);
+  for (let i = 1; i < pts.length; i++) len += Math.hypot(pts[i][1] - pts[i-1][1], pts[i][2] - pts[i-1][2], pts[i][3] - pts[i-1][3]);
+  return { pts, len, dur: pts[pts.length - 1][0] };
+}
+const cache = new Map();
+function getP(t) {
+  if (!t.raw) return t.pts ? { pts: t.pts, len: t.len, dur: t.dur } : null;
+  const k = t.id + ':' + drift;
+  if (!cache.has(k)) cache.set(k, processRaw(t.raw, drift));
+  return cache.get(k);
+}
+window.MotionTrace = { processRaw };
 
 /* ---------- live sparkline ---------- */
 const sp = $('#spark'), sctx = sp.getContext('2d');
@@ -373,21 +407,56 @@ function drawSpark() {
 
 /* ---------- 3D viewer ---------- */
 const cv = $('#cv'), ctx = cv.getContext('2d'), sheet = $('#sheet');
-const VIEWS = { iso: [-0.65, 0.5], top: [0, 1.5707], front: [0, 0], side: [-1.5708, 0] };
-let cam = { yaw: VIEWS.iso[0], pitch: VIEWS.iso[1], zoom: 1, px: 0, py: 0 };
+const VIEWS = { iso: [-0.65, 0.5], top: [0, 1.5707], side: [-1.5708, 0] };
+let camMode = 'face';
+let cam = { yaw: 0, pitch: 0, zoom: 1, px: 0, py: 0 };
 let fit = { c: [0, 0, 0], r: 0.2, zmin: 0 };
 let W = 0, H = 0, CY = 0, CX = 0, S = 1, D = 1;
 let play = { on: false, f: 1, last: 0 };
-const visible = () => traces.filter(t => !t.hidden);
+const visible = () => traces.filter(t => !t.hidden && getP(t));
 
 function computeFit() {
-  const v = visible(); let mn = [1e9, 1e9, 1e9], mx = [-1e9, -1e9, -1e9], any = false;
-  for (const t of v) for (const p of t.pts) for (let k = 0; k < 3; k++) { any = true; mn[k] = Math.min(mn[k], p[k+1]); mx[k] = Math.max(mx[k], p[k+1]); }
+  let mn = [1e9, 1e9, 1e9], mx = [-1e9, -1e9, -1e9], any = false;
+  for (const t of visible()) for (const p of getP(t).pts) for (let k = 0; k < 3; k++) { any = true; mn[k] = Math.min(mn[k], p[k+1]); mx[k] = Math.max(mx[k], p[k+1]); }
   if (!any) { fit = { c: [0, 0, 0], r: 0.2, zmin: 0 }; return; }
   fit.c = mn.map((a, k) => (a + mx[k]) / 2);
   fit.r = Math.max(0.03, ...mx.map((a, k) => (a - mn[k]) / 2));
   fit.zmin = mn[2];
 }
+
+// "Face" view: look straight at the plane the movement was drawn in, from the side the phone's screen faced.
+function eigSym(m) {                           // Jacobi eigen-decomposition of a 3x3 symmetric matrix
+  const a = m.map(r => r.slice()), v = [[1,0,0],[0,1,0],[0,0,1]];
+  for (let sweep = 0; sweep < 30; sweep++) {
+    for (const [p, q] of [[0,1],[0,2],[1,2]]) {
+      if (Math.abs(a[p][q]) < 1e-14) continue;
+      const th = (a[q][q] - a[p][p]) / (2 * a[p][q]), tt = Math.sign(th || 1) / (Math.abs(th) + Math.sqrt(th*th + 1));
+      const c = 1 / Math.sqrt(tt*tt + 1), s = tt * c;
+      for (let k = 0; k < 3; k++) { const akp = a[k][p], akq = a[k][q]; a[k][p] = c*akp - s*akq; a[k][q] = s*akp + c*akq; }
+      for (let k = 0; k < 3; k++) { const apk = a[p][k], aqk = a[q][k]; a[p][k] = c*apk - s*aqk; a[q][k] = s*apk + c*aqk; }
+      for (let k = 0; k < 3; k++) { const vkp = v[k][p], vkq = v[k][q]; v[k][p] = c*vkp - s*vkq; v[k][q] = s*vkp + c*vkq; }
+    }
+  }
+  return [0, 1, 2].map(i => ({ val: a[i][i], vec: [v[0][i], v[1][i], v[2][i]] })).sort((x, y) => x.val - y.val);
+}
+function faceAngles() {
+  const vis = visible(); if (!vis.length) return VIEWS.iso;
+  const C = [[0,0,0],[0,0,0],[0,0,0]], vd = [0,0,0], ud = [0,0,0];
+  for (const t of vis) {
+    const pts = getP(t).pts, m = [0, 0, 0];
+    pts.forEach(p => { m[0] += p[1]; m[1] += p[2]; m[2] += p[3]; }); m.forEach((x, k) => m[k] = x / pts.length);
+    for (const p of pts) for (let i = 0; i < 3; i++) for (let j = 0; j < 3; j++) C[i][j] += (p[i+1] - m[i]) * (p[j+1] - m[j]);
+    const v = t.vd || [0, 1, 0], u = t.ud || [0, 0, 1];
+    for (let k = 0; k < 3; k++) { vd[k] += v[k]; ud[k] += u[k]; }
+  }
+  const e = eigSym(C), V = norm(vd), U = norm(ud);
+  let d = e[0].val < 0.35 * e[1].val ? e[0].vec : V;   // flat enough -> use the plane, else how the phone was facing
+  if (d[0]*V[0] + d[1]*V[1] + d[2]*V[2] < 0) d = d.map(x => -x);
+  const pitch = Math.asin(clamp(-d[2], -1, 1)), cp = Math.cos(pitch);
+  const yaw = cp > 0.35 ? Math.atan2(d[0], d[1]) : Math.atan2(U[0] * Math.sign(pitch), U[1] * Math.sign(pitch));
+  return [yaw, clamp(pitch, -1.5, 1.5707)];
+}
+
 function proj(x, y, z) {
   const dx = x - fit.c[0], dy = y - fit.c[1], dz = z - fit.c[2];
   const cy = Math.cos(cam.yaw), sy = Math.sin(cam.yaw), cp = Math.cos(cam.pitch), sp2 = Math.sin(cam.pitch);
@@ -403,15 +472,14 @@ function draw() {
   const dpr = devicePixelRatio || 1; W = cv.clientWidth; H = cv.clientHeight;
   if (cv.width !== Math.round(W*dpr) || cv.height !== Math.round(H*dpr)) { cv.width = Math.round(W*dpr); cv.height = Math.round(H*dpr); }
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0); ctx.clearRect(0, 0, W, H);
-  const sheetTop = H - sheet.offsetHeight, topY = 110;
+  const sheetTop = H - sheet.offsetHeight, topY = 150;
   CX = W / 2; CY = (topY + sheetTop) / 2;
   const avail = Math.max(120, Math.min(W, sheetTop - topY));
-  S = avail * 0.34 / fit.r * cam.zoom; D = fit.r * 4.5;
+  S = avail * 0.4 / fit.r * cam.zoom; D = fit.r * 5;
   const v = visible();
   $('#empty').hidden = traces.length > 0;
   ctx.lineCap = 'round'; ctx.lineJoin = 'round';
 
-  // floor grid
   const step = niceStep(fit.r / 3.2), half = Math.ceil(fit.r * 1.5 / step) * step;
   const gx0 = Math.round(fit.c[0] / step) * step, gy0 = Math.round(fit.c[1] / step) * step, gz = fit.zmin;
   ctx.lineWidth = 1;
@@ -425,41 +493,34 @@ function draw() {
   }
   $('#scale').textContent = traces.length ? 'Grid ' + fmtLen(step) : '';
 
-  const maxDur = Math.max(0.001, ...v.map(t => t.dur)), tcut = play.f * maxDur;
+  const maxDur = Math.max(0.001, ...v.map(t => getP(t).dur)), tcut = play.f * maxDur;
   $('#tlabel').textContent = tcut.toFixed(1) + ' s';
-  const cut = t => { let m = t.pts.length; if (play.f < 1) { m = 0; while (m < t.pts.length && t.pts[m][0] <= tcut) m++; } return m; };
+  const cut = pts => { let m = pts.length; if (play.f < 1) { m = 0; while (m < pts.length && pts[m][0] <= tcut) m++; } return m; };
 
-  // floor shadows
   for (const t of v) {
-    const m = cut(t); if (m < 2) continue;
+    const pts = getP(t).pts, m = cut(pts); if (m < 2) continue;
     ctx.strokeStyle = t.color; ctx.globalAlpha = 0.14; ctx.lineWidth = 1.5; ctx.beginPath();
-    for (let i = 0; i < m; i++) { const q = proj(t.pts[i][1], t.pts[i][2], gz); i ? ctx.lineTo(q[0], q[1]) : ctx.moveTo(q[0], q[1]); }
+    for (let i = 0; i < m; i++) { const q = proj(pts[i][1], pts[i][2], gz); i ? ctx.lineTo(q[0], q[1]) : ctx.moveTo(q[0], q[1]); }
     ctx.stroke();
   }
-  // traces, width and opacity follow depth
   for (const t of v) {
-    const m = cut(t); if (m < 2) continue;
+    const pts = getP(t).pts, m = cut(pts); if (m < 2) continue;
     ctx.strokeStyle = t.color;
-    let prev = proj(t.pts[0][1], t.pts[0][2], t.pts[0][3]);
+    let prev = proj(pts[0][1], pts[0][2], pts[0][3]);
     for (let i = 1; i < m; i += 4) {
       ctx.beginPath(); ctx.moveTo(prev[0], prev[1]); let fs = 0, c = 0;
-      for (let j = i; j < Math.min(i + 4, m); j++) { const q = proj(t.pts[j][1], t.pts[j][2], t.pts[j][3]); ctx.lineTo(q[0], q[1]); fs += q[2]; c++; prev = q; }
+      for (let j = i; j < Math.min(i + 4, m); j++) { const q = proj(pts[j][1], pts[j][2], pts[j][3]); ctx.lineTo(q[0], q[1]); fs += q[2]; c++; prev = q; }
       const f = fs / c; ctx.lineWidth = clamp(2.8 * f * f, 1, 6); ctx.globalAlpha = clamp(0.25 + 0.75 * f * f * f, 0.3, 1); ctx.stroke();
     }
   }
   ctx.globalAlpha = 1;
-  // markers: shared start ring, end / playhead dots
-  if (v.length) {
-    const o = proj(0, 0, 0);
-    ctx.strokeStyle = '#fff'; ctx.lineWidth = 2; ctx.beginPath(); ctx.arc(o[0], o[1], 6, 0, 7); ctx.stroke();
-  }
+  if (v.length) { const o = proj(0, 0, 0); ctx.strokeStyle = '#fff'; ctx.lineWidth = 2; ctx.beginPath(); ctx.arc(o[0], o[1], 6, 0, 7); ctx.stroke(); }
   for (const t of v) {
-    const m = cut(t); if (!m) continue;
-    const p = t.pts[m - 1], q = proj(p[1], p[2], p[3]);
+    const pts = getP(t).pts, m = cut(pts); if (!m) continue;
+    const p = pts[m - 1], q = proj(p[1], p[2], p[3]);
     ctx.fillStyle = t.color; ctx.strokeStyle = '#0d0f12'; ctx.lineWidth = 2.5;
     ctx.beginPath(); ctx.arc(q[0], q[1], 5.5, 0, 7); ctx.fill(); ctx.stroke();
   }
-  // axis gizmo
   const gxp = W - 46, gyp = sheetTop - 46, cy = Math.cos(cam.yaw), sy = Math.sin(cam.yaw), cp = Math.cos(cam.pitch), spp = Math.sin(cam.pitch);
   [[1, 0, 0, 'E', '#ff6b6b'], [0, 1, 0, 'N', '#4cc9f0'], [0, 0, 1, 'Up', '#ffd166']].forEach(([x, y, z, l, c]) => {
     const x1 = x*cy - y*sy, y1 = x*sy + y*cy, up = z*cp + y1*spp, ex = gxp + x1*22, ey = gyp - up*22;
@@ -470,7 +531,6 @@ function draw() {
 }
 new ResizeObserver(() => draw()).observe(cv);
 
-/* gestures: 1 finger orbit, 2 fingers pinch-zoom + pan, wheel zoom, double-tap reset */
 const ptrs = new Map(); let pinch0 = null, lastTap = 0, moved = 0;
 const pinch = () => { const [a, b] = [...ptrs.values()]; return { d: Math.hypot(a.x - b.x, a.y - b.y) || 1, cx: (a.x + b.x) / 2, cy: (a.y + b.y) / 2 }; };
 cv.addEventListener('pointerdown', e => {
@@ -491,17 +551,26 @@ cv.addEventListener('pointermove', e => {
 });
 const up = e => {
   ptrs.delete(e.pointerId); if (ptrs.size < 2) pinch0 = null;
-  if (!ptrs.size && moved < 8) { const now = Date.now(); if (now - lastTap < 320) setCam('iso'); lastTap = now; }
+  if (!ptrs.size && moved < 8) { const now = Date.now(); if (now - lastTap < 320) setCam('face'); lastTap = now; }
 };
 cv.addEventListener('pointerup', up); cv.addEventListener('pointercancel', up);
 cv.addEventListener('contextmenu', e => e.preventDefault());
 cv.addEventListener('wheel', e => { e.preventDefault(); cam.zoom = clamp(cam.zoom * Math.exp(-e.deltaY * 0.0015), 0.1, 50); draw(); }, { passive: false });
 
-function markView(v) { document.querySelectorAll('#views button').forEach(b => b.classList.toggle('on', b.dataset.v === v)); }
-function setCam(v) { cam.yaw = VIEWS[v][0]; cam.pitch = VIEWS[v][1]; cam.zoom = 1; cam.px = cam.py = 0; markView(v); draw(); }
+function markView(v) { if (v) camMode = v; document.querySelectorAll('#views button').forEach(b => b.classList.toggle('on', b.dataset.v === v)); }
+function setCam(v) {
+  const ang = v === 'face' ? faceAngles() : VIEWS[v];
+  cam.yaw = ang[0]; cam.pitch = ang[1]; cam.zoom = 1; cam.px = cam.py = 0; markView(v); draw();
+}
 $('#views').onclick = e => { const b = e.target.closest('button'); if (b) setCam(b.dataset.v); };
+function markDrift() { document.querySelectorAll('#drift button').forEach(b => b.classList.toggle('on', +b.dataset.l === drift)); }
+$('#drift').onclick = e => {
+  const b = e.target.closest('button'); if (!b) return;
+  drift = +b.dataset.l; try { localStorage.setItem(DKEY, drift); } catch (er) {}
+  markDrift(); renderList(); computeFit();
+  if (document.querySelector('#views button.on')) setCam(camMode); else draw();
+};
 
-/* playback */
 function setPlayIcon() { $('#icoPlay').toggleAttribute('hidden', play.on); $('#icoPause').toggleAttribute('hidden', !play.on); }
 $('#play').onclick = () => {
   if (!visible().length) return;
@@ -510,20 +579,20 @@ $('#play').onclick = () => {
 };
 $('#scrub').oninput = e => { play.f = e.target.value / 1000; play.on = false; setPlayIcon(); draw(); };
 
-/* list + filters */
 function renderList() {
   const v = visible().length;
   $('#vis').textContent = traces.length ? `${v}/${traces.length} shown` : '';
   $('#list').innerHTML = traces.length ? traces.slice().reverse().map(t => {
     const d = new Date(t.at), when = d.toLocaleDateString(undefined, { month: 'short', day: 'numeric' }) + ' ' + d.toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' });
+    const p = getP(t), meta = p ? `${p.dur.toFixed(1)} s · ${fmtLen(p.len)}` : 'no movement';
     return `<li data-id="${esc(t.id)}" class="${t.hidden ? 'off' : ''}">
       <button class="tg" data-act="tog" aria-pressed="${!t.hidden}"><span class="sw" style="--c:${esc(t.color)}"></span>
-        <span><span class="nm">${esc(t.name)}</span><span class="mt">${esc(when)} · ${t.dur.toFixed(1)} s · ${esc(fmtLen(t.len))}</span></span></button>
+        <span><span class="nm">${esc(t.name)}</span><span class="mt">${esc(when)} · ${esc(meta)}</span></span></button>
       <button class="del" data-act="del" aria-label="Delete ${esc(t.name)}"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 7h16M9 7V4h6v3M6.5 7l1 13h9l1-13"/></svg></button></li>`;
   }).join('') : '<li class="none">Nothing recorded yet.</li>';
   updateBadge();
 }
-function refresh() { save(); renderList(); computeFit(); draw(); }
+function refresh() { save(); renderList(); computeFit(); if (camMode === 'face' && document.querySelector('#views button.on')) setCam('face'); else draw(); }
 $('#list').onclick = e => {
   const b = e.target.closest('button'); if (!b) return;
   const id = b.closest('li').dataset.id, i = traces.findIndex(t => t.id === id); if (i < 0) return;
@@ -542,20 +611,18 @@ $('#clear').onclick = () => {
   $('#dlg').hidden = false; $('#dno').focus();
 };
 $('#dno').onclick = () => $('#dlg').hidden = true;
-$('#dyes').onclick = () => { traces = []; $('#dlg').hidden = true; play.f = 1; refresh(); toast('All traces deleted'); };
+$('#dyes').onclick = () => { traces = []; cache.clear(); $('#dlg').hidden = true; play.f = 1; refresh(); toast('All traces deleted'); };
 
-/* sample trace for trying the viewer without a phone */
 $('#demo').onclick = () => {
   const pts = []; let len = 0;
   for (let i = 0; i <= 240; i++) {
     const tt = i / 60, w = tt / 4 * Math.PI * 2;
-    pts.push([+tt.toFixed(3), +(0.25*Math.sin(w)).toFixed(4), +(0.12*Math.sin(2*w)).toFixed(4), +(0.08*(1 - Math.cos(w)) + 0.02*Math.sin(3*w)).toFixed(4)]);
+    pts.push([+tt.toFixed(3), +(0.25*Math.sin(w)).toFixed(4), +(0.06*Math.sin(2*w)).toFixed(4), +(0.12*Math.sin(2*w)).toFixed(4)]);
     if (i) len += Math.hypot(pts[i][1] - pts[i-1][1], pts[i][2] - pts[i-1][2], pts[i][3] - pts[i-1][3]);
   }
-  addTrace({ pts, len, dur: 4 }); traces[traces.length - 1].name = 'Sample figure-eight'; refresh();
+  addTrace({ name: 'Sample figure-eight', pts, len, dur: 4, vd: [0, 1, 0], ud: [0, 0, 1] }); refresh();
 };
 
-/* main loop */
 function loop(now) {
   if (view === 'rec') {
     if (sparkDirty) { drawSpark(); sparkDirty = false; }
@@ -564,7 +631,7 @@ function loop(now) {
     if (sensorsOn && !$('#sensor').classList.contains('warn') && rate)
       setSensor(`Motion sensor · ${Math.round(rate)} Hz${ori ? '' : ' · no orientation data, trace uses phone axes'}`);
   } else if (play.on) {
-    const v = visible(), maxDur = Math.max(0.001, ...v.map(t => t.dur));
+    const maxDur = Math.max(0.001, ...visible().map(t => getP(t).dur));
     play.f = Math.min(1, play.f + (now - play.last) / 1000 / maxDur);
     if (play.f >= 1) { play.on = false; setPlayIcon(); }
     $('#scrub').value = Math.round(play.f * 1000); draw();
@@ -572,7 +639,7 @@ function loop(now) {
   play.last = now;
   requestAnimationFrame(loop);
 }
-updateBadge(); renderList(); computeFit();
+markDrift(); updateBadge(); renderList(); computeFit();
 requestAnimationFrame(loop);
 }
 </script>
