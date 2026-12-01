@@ -1,0 +1,580 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover">
+<meta name="theme-color" content="#0d0f12">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<title>Motion Trace</title>
+<style>
+:root{--bg:#0d0f12;--panel:#161a1f;--panel2:#1d2229;--line:#2a313a;--ink:#eef0f3;--mute:#8a93a0;--rec:#ff3b30;--sat:env(safe-area-inset-top,0px);--sab:env(safe-area-inset-bottom,0px);color-scheme:dark}
+*{box-sizing:border-box;min-width:0;-webkit-tap-highlight-color:transparent}
+[hidden]{display:none!important}
+html,body{margin:0;height:100%;background:var(--bg);color:var(--ink);font:16px/1.45 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;overflow:hidden;overscroll-behavior:none;-webkit-user-select:none;user-select:none}
+button{font:inherit;color:inherit;background:none;border:0;cursor:pointer;padding:0}
+button:focus-visible,input:focus-visible{outline:2px solid #4cc9f0;outline-offset:2px}
+.mute{color:var(--mute)}
+
+.top{position:fixed;top:0;left:0;right:0;z-index:6;display:flex;align-items:center;justify-content:space-between;padding:calc(var(--sat) + 10px) 14px 8px 18px;pointer-events:none}
+.top>*{pointer-events:auto}
+.brand{font-size:15px;color:var(--mute)}.brand b{color:var(--ink);font-weight:650}
+#sw{width:46px;height:46px;border-radius:14px;background:var(--panel);border:1px solid var(--line);display:grid;place-items:center;position:relative}
+#sw svg{width:22px;height:22px}
+#badge{position:absolute;top:-6px;right:-6px;min-width:20px;height:20px;padding:0 5px;border-radius:10px;background:var(--ink);color:var(--bg);font-size:12px;font-weight:700;display:grid;place-items:center}
+
+.view{position:fixed;inset:0;display:none}
+#recv.on{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:20px;padding:calc(var(--sat) + 70px) 22px calc(var(--sab) + 22px)}
+#viewv.on{display:block}
+
+.timer{font-size:clamp(46px,14vw,68px);font-weight:250;font-variant-numeric:tabular-nums;letter-spacing:-.02em;line-height:1}
+#state{font-size:15px;color:var(--mute);min-height:22px;text-align:center}
+#rec{position:relative;width:min(50vw,188px);aspect-ratio:1;border-radius:50%;border:5px solid #ffffff26;display:grid;place-items:center}
+#rec .core{width:80%;aspect-ratio:1;border-radius:50%;background:var(--rec);display:grid;place-items:center;font-weight:800;letter-spacing:.08em;font-size:21px;color:#fff;transition:width .22s,border-radius .22s}
+#rec.live .core{width:42%;border-radius:16%;font-size:0}
+#rec.live::after{content:"";position:absolute;inset:-5px;border-radius:50%;border:5px solid var(--rec);animation:pulse 1.4s ease-out infinite}
+@keyframes pulse{from{opacity:.9;transform:scale(1)}to{opacity:0;transform:scale(1.2)}}
+@media (prefers-reduced-motion:reduce){#rec.live::after{animation:none;opacity:.8}#rec .core{transition:none}}
+.spark{width:min(100%,440px)}
+.spark canvas{display:block;width:100%;height:86px;background:var(--panel);border:1px solid var(--line);border-radius:12px}
+.legend{display:flex;gap:14px;justify-content:center;font-size:13px;color:var(--mute);margin-top:8px}
+.legend i{display:inline-block;width:10px;height:3px;border-radius:2px;vertical-align:middle;margin-right:5px}
+.hint{max-width:440px;text-align:center;font-size:14px;color:var(--mute);margin:0}
+#sensor{font-size:13px;color:var(--mute);text-align:center;max-width:440px}
+#sensor.warn{color:#ffb4a8}
+
+#cv{position:absolute;inset:0;width:100%;height:100%;touch-action:none;cursor:grab}
+.hud{position:absolute;left:14px;top:calc(var(--sat) + 66px);display:flex;flex-direction:column;gap:8px;align-items:flex-start;pointer-events:none}
+.hud>*{pointer-events:auto}
+.seg{display:flex;background:var(--panel);border:1px solid var(--line);border-radius:11px;padding:3px}
+.seg button{height:34px;padding:0 12px;border-radius:8px;font-size:14px;color:var(--mute)}
+.seg button.on{background:var(--panel2);color:var(--ink)}
+#scale{font-size:13px;color:var(--mute);pointer-events:none}
+.empty{position:absolute;left:0;right:0;top:34%;text-align:center;padding:0 24px}
+.empty p{margin:0 0 6px}
+.pill{height:44px;padding:0 18px;border-radius:22px;background:var(--panel2);border:1px solid var(--line);font-size:15px;margin-top:10px}
+.pill.red{background:var(--rec);border-color:var(--rec);color:#fff;font-weight:600}
+
+.sheet{position:absolute;left:0;right:0;bottom:0;background:var(--panel);border-top:1px solid var(--line);border-radius:18px 18px 0 0;padding:10px 14px calc(var(--sab) + 10px);display:flex;flex-direction:column;max-height:46vh}
+.playrow{display:flex;align-items:center;gap:12px;padding:2px 0 8px}
+.round{width:44px;height:44px;border-radius:50%;background:var(--panel2);border:1px solid var(--line);display:grid;place-items:center;flex:none}
+.round svg{width:18px;height:18px}
+#scrub{flex:1;accent-color:var(--ink);height:44px}
+#tlabel{font-size:13px;color:var(--mute);font-variant-numeric:tabular-nums;width:56px;text-align:right;flex:none}
+.shead{display:flex;align-items:center;justify-content:space-between;gap:8px;border-top:1px solid var(--line);padding-top:6px;flex-wrap:wrap}
+.fold{display:flex;align-items:center;gap:8px;height:44px;font-size:15px}
+.fold span{color:var(--mute);font-size:13px}
+.fold svg{width:16px;height:16px;transition:transform .2s;color:var(--mute)}
+.sheet.min .fold svg{transform:rotate(180deg)}
+.acts{display:flex;gap:6px}
+.chip{height:34px;padding:0 12px;border-radius:17px;border:1px solid var(--line);font-size:13px;color:var(--ink)}
+.chip.danger{color:#ff8a80;border-color:#5a2a2a}
+#list{list-style:none;margin:4px 0 0;padding:0;overflow-y:auto;-webkit-overflow-scrolling:touch}
+.sheet.min #list{display:none}
+#list li{display:flex;align-items:center;border-radius:12px}
+#list li+li{border-top:1px solid #ffffff0d}
+.tg{flex:1;display:flex;align-items:center;gap:12px;min-height:52px;text-align:left;padding:4px 4px}
+.sw{width:22px;height:22px;border-radius:7px;border:2.5px solid var(--c);background:var(--c);flex:none}
+li.off .sw{background:transparent}
+.nm{font-size:15px;line-height:1.2}
+.mt{display:block;font-size:12.5px;color:var(--mute);font-variant-numeric:tabular-nums}
+li.off .nm{color:var(--mute)}
+.del{width:44px;height:44px;display:grid;place-items:center;color:var(--mute);border-radius:12px;flex:none}
+.del svg{width:18px;height:18px}
+.none{font-size:14px;color:var(--mute);padding:12px 4px}
+
+.dlg{position:fixed;inset:0;z-index:20;background:#000a;display:grid;place-items:center;padding:24px}
+.dlg .box{background:var(--panel);border:1px solid var(--line);border-radius:18px;padding:20px;max-width:340px;width:100%}
+.dlg h2{margin:0 0 6px;font-size:19px}
+.dlg p{margin:0;color:var(--mute);font-size:15px}
+.dlg .row{display:flex;gap:10px;justify-content:flex-end;margin-top:8px}
+.toast{position:fixed;z-index:15;left:50%;transform:translateX(-50%);bottom:calc(var(--sab) + 18px);background:var(--ink);color:var(--bg);border-radius:14px;padding:10px 10px 10px 16px;display:flex;align-items:center;gap:12px;font-size:14px;max-width:calc(100% - 28px);box-shadow:0 8px 30px #0008}
+.toast button{font-weight:700;padding:6px 10px;border-radius:9px;background:#0001}
+</style>
+</head>
+<body>
+
+<header class="top">
+  <div class="brand"><b>Motion Trace</b></div>
+  <button id="sw" aria-label="Open 3D viewer">
+    <svg id="icoCube" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"><path d="M12 2.8 20 7.3v9.4L12 21.2 4 16.7V7.3z"/><path d="M4 7.3l8 4.5 8-4.5M12 11.8v9.4"/></svg>
+    <svg id="icoRec" viewBox="0 0 24 24" hidden><circle cx="12" cy="12" r="9" fill="none" stroke="currentColor" stroke-width="1.8"/><circle cx="12" cy="12" r="5" fill="#ff3b30"/></svg>
+    <span id="badge" hidden>0</span>
+  </button>
+</header>
+
+<section id="recv" class="view on" aria-label="Recorder">
+  <div class="timer" id="timer">0.0<span class="mute" style="font-size:.45em"> s</span></div>
+  <button id="rec" aria-label="Start recording"><span class="core">REC</span></button>
+  <div id="state">Tap to record</div>
+  <div class="spark">
+    <canvas id="spark"></canvas>
+    <div class="legend"><span><i style="background:#ff6b6b"></i>East</span><span><i style="background:#4cc9f0"></i>North</span><span><i style="background:#ffd166"></i>Up</span></div>
+  </div>
+  <p class="hint">Hold the phone still for a moment before and after you move it — the pauses are what let the app cancel sensor drift.</p>
+  <div id="sensor">Sensors start on your first tap.</div>
+</section>
+
+<section id="viewv" class="view" aria-label="3D viewer">
+  <canvas id="cv"></canvas>
+  <div class="hud">
+    <div class="seg" id="views"><button data-v="iso" class="on">3D</button><button data-v="top">Top</button><button data-v="front">Front</button><button data-v="side">Side</button></div>
+    <div id="scale"></div>
+  </div>
+  <div id="empty" class="empty" hidden>
+    <p>No traces yet.</p>
+    <p class="mute">Record a movement, or load a sample to try the viewer.</p>
+    <button id="demo" class="pill">Add a sample trace</button>
+  </div>
+  <div class="sheet" id="sheet">
+    <div class="playrow">
+      <button id="play" class="round" aria-label="Replay movement">
+        <svg id="icoPlay" viewBox="0 0 24 24"><path d="M7 4.5v15l12.5-7.5z" fill="currentColor"/></svg>
+        <svg id="icoPause" viewBox="0 0 24 24" hidden><path d="M6.5 4.5h4v15h-4zM13.5 4.5h4v15h-4z" fill="currentColor"/></svg>
+      </button>
+      <input id="scrub" type="range" min="0" max="1000" value="1000" aria-label="Replay position">
+      <span id="tlabel">0.0 s</span>
+    </div>
+    <div class="shead">
+      <button id="fold" class="fold" aria-expanded="true"><b>Traces</b><span id="vis"></span><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path d="m6 9 6 6 6-6"/></svg></button>
+      <div class="acts"><button id="all" class="chip">All</button><button id="none" class="chip">None</button><button id="clear" class="chip danger">Delete all</button></div>
+    </div>
+    <ul id="list"></ul>
+  </div>
+</section>
+
+<div id="dlg" class="dlg" hidden role="dialog" aria-modal="true" aria-labelledby="dlgT">
+  <div class="box">
+    <h2 id="dlgT">Delete all traces?</h2>
+    <p id="dlgP"></p>
+    <div class="row"><button id="dno" class="pill">Cancel</button><button id="dyes" class="pill red">Delete all</button></div>
+  </div>
+</div>
+<div id="toast" class="toast" hidden role="status"><span></span><button hidden></button></div>
+
+<script>
+{
+const $ = s => document.querySelector(s);
+const PAL = ['#ff5d5d','#4cc9f0','#ffd166','#7ae582','#c77dff','#ff9f1c','#f72585','#90e0ef','#b5e48c','#e0aaff','#ffffff','#f4a261'];
+const KEY = 'motiontrace.v1';
+const esc = s => String(s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
+const fmtLen = m => m < 0.01 ? (m*1000).toFixed(0)+' mm' : m < 1 ? (m*100).toFixed(m < 0.1 ? 1 : 0)+' cm' : m.toFixed(2)+' m';
+
+/* ---------- storage ---------- */
+let traces = [];
+try { traces = JSON.parse(localStorage.getItem(KEY)) || []; } catch (e) { traces = []; }
+function save() {
+  try { localStorage.setItem(KEY, JSON.stringify(traces)); }
+  catch (e) { toast('Could not save — browser storage is full or blocked'); }
+}
+
+/* ---------- toast ---------- */
+let toastTimer = 0;
+function toast(msg, label, fn) {
+  const t = $('#toast'), b = t.querySelector('button');
+  t.querySelector('span').textContent = msg;
+  b.hidden = !label; b.textContent = label || '';
+  b.onclick = () => { t.hidden = true; fn && fn(); };
+  t.style.bottom = view === 'viewer' ? (sheet.offsetHeight + 12) + 'px' : '';
+  t.hidden = false; clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => t.hidden = true, label ? 6000 : 3000);
+}
+
+/* ---------- views ---------- */
+let view = 'rec';
+function setView(v) {
+  view = v;
+  $('#recv').classList.toggle('on', v === 'rec');
+  $('#viewv').classList.toggle('on', v === 'viewer');
+  $('#icoCube').toggleAttribute('hidden', v !== 'rec');
+  $('#icoRec').toggleAttribute('hidden', v === 'rec');
+  $('#sw').setAttribute('aria-label', v === 'rec' ? 'Open 3D viewer' : 'Back to recorder');
+  if (v === 'viewer') { renderList(); computeFit(); draw(); }
+}
+$('#sw').onclick = () => {
+  if (rec) { toast('Stop the recording first'); return; }
+  setView(view === 'rec' ? 'viewer' : 'rec');
+};
+function updateBadge() { const b = $('#badge'); b.textContent = traces.length; b.hidden = !traces.length; }
+
+/* ---------- sensors ---------- */
+let sensorsOn = false, lastT = 0, rate = 0, ori = null, grav = null, rec = null, wake = null;
+const live = []; let sparkDirty = true;
+function setSensor(msg, warn) { const s = $('#sensor'); s.textContent = msg; s.classList.toggle('warn', !!warn); }
+if (!window.isSecureContext) setSensor('This page is not on HTTPS, so most phones will block motion sensors. Host it on an https:// address.', true);
+else if (typeof DeviceMotionEvent === 'undefined') setSensor('This browser has no motion sensor support. Open the page on a phone.', true);
+
+async function startSensors() {
+  if (sensorsOn) return true;
+  try {
+    if (typeof DeviceMotionEvent !== 'undefined' && typeof DeviceMotionEvent.requestPermission === 'function') {
+      const r = await DeviceMotionEvent.requestPermission();
+      if (r !== 'granted') { setSensor('Motion access was denied. Allow “Motion & Orientation” for this site and reload.', true); return false; }
+    }
+    if (typeof DeviceOrientationEvent !== 'undefined' && typeof DeviceOrientationEvent.requestPermission === 'function') {
+      try { await DeviceOrientationEvent.requestPermission(); } catch (e) {}
+    }
+  } catch (e) { setSensor('Could not get motion permission: ' + e.message, true); return false; }
+  addEventListener('deviceorientation', onOri);
+  addEventListener('devicemotion', onMotion);
+  sensorsOn = true;
+  return true;
+}
+function onOri(e) { if (e.beta != null) ori = { a: e.alpha || 0, b: e.beta || 0, g: e.gamma || 0 }; }
+
+// Device frame -> earth frame (W3C DeviceOrientation rotation matrix, Z-X'-Y'')
+function toWorld(o, x, y, z) {
+  const d = Math.PI / 180, A = o.a*d, B = o.b*d, G = o.g*d;
+  const cA = Math.cos(A), sA = Math.sin(A), cB = Math.cos(B), sB = Math.sin(B), cG = Math.cos(G), sG = Math.sin(G);
+  return [
+    (cA*cG - sA*sB*sG)*x - cB*sA*y + (cG*sA*sB + cA*sG)*z,
+    (cG*sA + cA*sB*sG)*x + cA*cB*y + (sA*sG - cA*cG*sB)*z,
+    -cB*sG*x + sB*y + cB*cG*z
+  ];
+}
+function onMotion(e) {
+  const now = performance.now() / 1000;
+  if (lastT) { const dt = now - lastT; if (dt > 0 && dt < 0.5) rate = rate ? rate*0.95 + 0.05/dt : 1/dt; }
+  lastT = now;
+  let x, y, z; const a = e.acceleration;
+  if (a && a.x != null) { x = a.x; y = a.y; z = a.z; }
+  else {
+    const g = e.accelerationIncludingGravity; if (!g || g.x == null) return;
+    if (!grav) grav = [g.x, g.y, g.z];
+    grav = grav.map((v, i) => v*0.92 + [g.x, g.y, g.z][i]*0.08);
+    x = g.x - grav[0]; y = g.y - grav[1]; z = g.z - grav[2];
+  }
+  const w = ori ? toWorld(ori, x, y, z) : [x, y, z];
+  const rr = e.rotationRate;
+  const rot = rr && rr.alpha != null ? Math.hypot(rr.alpha, rr.beta, rr.gamma) : -1;
+  live.push(w); if (live.length > 200) live.shift();
+  if (rec) rec.s.push([now - rec.t0, w[0], w[1], w[2], rot]);
+  sparkDirty = true;
+}
+
+/* ---------- recording ---------- */
+$('#rec').onclick = async () => {
+  if (rec) { stopRec(); return; }
+  if (!(await startSensors())) return;
+  rec = { t0: performance.now() / 1000, s: [] };
+  $('#rec').classList.add('live'); $('#rec').setAttribute('aria-label', 'Stop recording');
+  $('#state').textContent = 'Recording — tap to stop';
+  navigator.vibrate && navigator.vibrate(25);
+  try { wake = await navigator.wakeLock.request('screen'); } catch (e) {}
+  setTimeout(() => {
+    if (rec && rec.s.length === 0) {
+      rec = null; idleUI();
+      setSensor('No motion data arrived. Use a phone, and open the page over HTTPS.', true);
+    }
+  }, 1500);
+};
+function idleUI() {
+  $('#rec').classList.remove('live'); $('#rec').setAttribute('aria-label', 'Start recording');
+  $('#state').textContent = 'Tap to record';
+  try { wake && wake.release(); } catch (e) {} wake = null;
+}
+function stopRec() {
+  const r = rec; rec = null; idleUI();
+  navigator.vibrate && navigator.vibrate([15, 40, 15]);
+  const res = processRec(r.s);
+  if (!res) { toast('Too short — nothing saved'); return; }
+  addTrace(res);
+  toast(`Saved ${traces[traces.length-1].name} · ${fmtLen(res.len)} path`, 'View', () => setView('viewer'));
+}
+function addTrace(res) {
+  const used = new Set(traces.map(t => t.color));
+  const n = traces.reduce((m, t) => Math.max(m, t.n || 0), 0) + 1;
+  const color = PAL.find(c => !used.has(c)) || PAL[(n - 1) % PAL.length];
+  traces.push({ id: Date.now().toString(36) + Math.random().toString(36).slice(2, 6), n, name: 'Trace ' + n, color, at: Date.now(), dur: res.dur, len: res.len, pts: res.pts });
+  save(); updateBadge();
+}
+
+// Turn world-frame acceleration samples into a position path.
+// Bias removal from still moments + zero-velocity updates with linear drift correction per moving segment.
+function processRec(s) {
+  const n = s.length; if (n < 10) return null;
+  const t = s.map(r => r[0]);
+  const A = s.map((_, i) => {
+    let x = 0, y = 0, z = 0, c = 0;
+    for (let j = Math.max(0, i-2); j <= Math.min(n-1, i+2); j++) { x += s[j][1]; y += s[j][2]; z += s[j][3]; c++; }
+    return [x/c, y/c, z/c];
+  });
+  const hasRot = s.some(r => r[4] >= 0);
+  let still = new Array(n).fill(false);
+  for (let i = 0, lo = 0, hi = 0; i < n; i++) {
+    while (t[lo] < t[i] - 0.08) lo++;
+    while (hi < n - 1 && t[hi+1] <= t[i] + 0.08) hi++;
+    let m = 0, r = 0;
+    for (let j = lo; j <= hi; j++) { m = Math.max(m, Math.hypot(A[j][0], A[j][1], A[j][2])); r = Math.max(r, s[j][4]); }
+    still[i] = m < 0.35 && (!hasRot || r < 25);
+  }
+  // drop short still runs in the middle (could be constant-velocity motion)
+  for (let i = 0; i < n;) {
+    if (!still[i]) { i++; continue; }
+    let e = i; while (e + 1 < n && still[e+1]) e++;
+    if (i > 0 && e < n - 1 && t[e] - t[i] < 0.3) for (let k = i; k <= e; k++) still[k] = false;
+    i = e + 1;
+  }
+  // bias from still samples
+  const sv = A.filter((_, i) => still[i]);
+  if (sv.length >= 5) {
+    const b = [0, 1, 2].map(k => sv.reduce((q, v) => q + v[k], 0) / sv.length);
+    A.forEach(v => { v[0] -= b[0]; v[1] -= b[1]; v[2] -= b[2]; });
+  }
+  // velocity
+  const V = [[0, 0, 0]];
+  for (let i = 1; i < n; i++) {
+    const dt = clamp(t[i] - t[i-1], 0, 0.1);
+    if (still[i]) V.push([0, 0, 0]);
+    else { const p = V[i-1]; V.push([0, 1, 2].map(k => p[k] + (A[i-1][k] + A[i][k]) / 2 * dt)); }
+  }
+  // ZUPT: each moving segment must end at rest -> remove linear velocity drift
+  for (let i = 1; i < n;) {
+    if (still[i]) { i++; continue; }
+    const s0 = i - 1; let e = i; while (e + 1 < n && !still[e+1]) e++;
+    const ve = V[e].slice(), span = (t[e] - t[s0]) || 1;
+    for (let k = i; k <= e; k++) { const f = (t[k] - t[s0]) / span; for (let c = 0; c < 3; c++) V[k][c] -= ve[c] * f; }
+    i = e + 1;
+  }
+  // position
+  const P = [[0, 0, 0]];
+  for (let i = 1; i < n; i++) {
+    const dt = clamp(t[i] - t[i-1], 0, 0.1), p = P[i-1];
+    P.push([0, 1, 2].map(k => p[k] + (V[i-1][k] + V[i][k]) / 2 * dt));
+  }
+  // trim idle head/tail
+  let a = still.indexOf(false); if (a < 0) a = 0; a = Math.max(0, a - 1);
+  let b = still.lastIndexOf(false); if (b < 0) b = n - 1; b = Math.min(n - 1, b + 1);
+  const o = P[a], t0 = t[a], step = Math.max(1, Math.ceil((b - a + 1) / 3000));
+  const pts = []; let len = 0;
+  for (let i = a; i <= b; i += step) pts.push(i);
+  if (pts[pts.length - 1] !== b) pts.push(b);
+  const out = pts.map(i => [+(t[i] - t0).toFixed(3), +(P[i][0] - o[0]).toFixed(4), +(P[i][1] - o[1]).toFixed(4), +(P[i][2] - o[2]).toFixed(4)]);
+  for (let i = 1; i < out.length; i++) len += Math.hypot(out[i][1] - out[i-1][1], out[i][2] - out[i-1][2], out[i][3] - out[i-1][3]);
+  if (out.length < 2) return null;
+  return { pts: out, len, dur: out[out.length - 1][0] };
+}
+
+/* ---------- live sparkline ---------- */
+const sp = $('#spark'), sctx = sp.getContext('2d');
+function drawSpark() {
+  const dpr = devicePixelRatio || 1, W = sp.clientWidth, H = sp.clientHeight;
+  if (sp.width !== Math.round(W*dpr)) { sp.width = Math.round(W*dpr); sp.height = Math.round(H*dpr); }
+  sctx.setTransform(dpr, 0, 0, dpr, 0, 0); sctx.clearRect(0, 0, W, H);
+  sctx.strokeStyle = '#ffffff14'; sctx.lineWidth = 1; sctx.beginPath(); sctx.moveTo(0, H/2); sctx.lineTo(W, H/2); sctx.stroke();
+  if (!live.length) return;
+  let m = 2; for (const v of live) m = Math.max(m, Math.abs(v[0]), Math.abs(v[1]), Math.abs(v[2]));
+  ['#ff6b6b', '#4cc9f0', '#ffd166'].forEach((c, k) => {
+    sctx.strokeStyle = c; sctx.lineWidth = 1.6; sctx.beginPath();
+    live.forEach((v, i) => { const x = W - (live.length - 1 - i) * (W / 199), y = H/2 - v[k] / m * (H/2 - 6); i ? sctx.lineTo(x, y) : sctx.moveTo(x, y); });
+    sctx.stroke();
+  });
+}
+
+/* ---------- 3D viewer ---------- */
+const cv = $('#cv'), ctx = cv.getContext('2d'), sheet = $('#sheet');
+const VIEWS = { iso: [-0.65, 0.5], top: [0, 1.5707], front: [0, 0], side: [-1.5708, 0] };
+let cam = { yaw: VIEWS.iso[0], pitch: VIEWS.iso[1], zoom: 1, px: 0, py: 0 };
+let fit = { c: [0, 0, 0], r: 0.2, zmin: 0 };
+let W = 0, H = 0, CY = 0, CX = 0, S = 1, D = 1;
+let play = { on: false, f: 1, last: 0 };
+const visible = () => traces.filter(t => !t.hidden);
+
+function computeFit() {
+  const v = visible(); let mn = [1e9, 1e9, 1e9], mx = [-1e9, -1e9, -1e9], any = false;
+  for (const t of v) for (const p of t.pts) for (let k = 0; k < 3; k++) { any = true; mn[k] = Math.min(mn[k], p[k+1]); mx[k] = Math.max(mx[k], p[k+1]); }
+  if (!any) { fit = { c: [0, 0, 0], r: 0.2, zmin: 0 }; return; }
+  fit.c = mn.map((a, k) => (a + mx[k]) / 2);
+  fit.r = Math.max(0.03, ...mx.map((a, k) => (a - mn[k]) / 2));
+  fit.zmin = mn[2];
+}
+function proj(x, y, z) {
+  const dx = x - fit.c[0], dy = y - fit.c[1], dz = z - fit.c[2];
+  const cy = Math.cos(cam.yaw), sy = Math.sin(cam.yaw), cp = Math.cos(cam.pitch), sp2 = Math.sin(cam.pitch);
+  const x1 = dx*cy - dy*sy, y1 = dx*sy + dy*cy;
+  const up = dz*cp + y1*sp2, depth = y1*cp - dz*sp2;
+  const f = D / Math.max(D + depth, D * 0.2);
+  return [CX + cam.px + x1*S*f, CY + cam.py - up*S*f, f];
+}
+function niceStep(v) { const p = 10 ** Math.floor(Math.log10(v)), m = v / p; return (m < 1.5 ? 1 : m < 3.5 ? 2 : m < 7.5 ? 5 : 10) * p; }
+
+function draw() {
+  if (view !== 'viewer') return;
+  const dpr = devicePixelRatio || 1; W = cv.clientWidth; H = cv.clientHeight;
+  if (cv.width !== Math.round(W*dpr) || cv.height !== Math.round(H*dpr)) { cv.width = Math.round(W*dpr); cv.height = Math.round(H*dpr); }
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0); ctx.clearRect(0, 0, W, H);
+  const sheetTop = H - sheet.offsetHeight, topY = 110;
+  CX = W / 2; CY = (topY + sheetTop) / 2;
+  const avail = Math.max(120, Math.min(W, sheetTop - topY));
+  S = avail * 0.34 / fit.r * cam.zoom; D = fit.r * 4.5;
+  const v = visible();
+  $('#empty').hidden = traces.length > 0;
+  ctx.lineCap = 'round'; ctx.lineJoin = 'round';
+
+  // floor grid
+  const step = niceStep(fit.r / 3.2), half = Math.ceil(fit.r * 1.5 / step) * step;
+  const gx0 = Math.round(fit.c[0] / step) * step, gy0 = Math.round(fit.c[1] / step) * step, gz = fit.zmin;
+  ctx.lineWidth = 1;
+  for (let k = -half; k <= half + 1e-9; k += step) {
+    const strong = Math.abs(gx0 + k) < step / 2 || Math.abs(gy0 + k) < step / 2;
+    ctx.strokeStyle = strong ? '#ffffff2e' : '#ffffff12';
+    let a = proj(gx0 + k, gy0 - half, gz), b = proj(gx0 + k, gy0 + half, gz);
+    ctx.beginPath(); ctx.moveTo(a[0], a[1]); ctx.lineTo(b[0], b[1]); ctx.stroke();
+    a = proj(gx0 - half, gy0 + k, gz); b = proj(gx0 + half, gy0 + k, gz);
+    ctx.beginPath(); ctx.moveTo(a[0], a[1]); ctx.lineTo(b[0], b[1]); ctx.stroke();
+  }
+  $('#scale').textContent = traces.length ? 'Grid ' + fmtLen(step) : '';
+
+  const maxDur = Math.max(0.001, ...v.map(t => t.dur)), tcut = play.f * maxDur;
+  $('#tlabel').textContent = tcut.toFixed(1) + ' s';
+  const cut = t => { let m = t.pts.length; if (play.f < 1) { m = 0; while (m < t.pts.length && t.pts[m][0] <= tcut) m++; } return m; };
+
+  // floor shadows
+  for (const t of v) {
+    const m = cut(t); if (m < 2) continue;
+    ctx.strokeStyle = t.color; ctx.globalAlpha = 0.14; ctx.lineWidth = 1.5; ctx.beginPath();
+    for (let i = 0; i < m; i++) { const q = proj(t.pts[i][1], t.pts[i][2], gz); i ? ctx.lineTo(q[0], q[1]) : ctx.moveTo(q[0], q[1]); }
+    ctx.stroke();
+  }
+  // traces, width and opacity follow depth
+  for (const t of v) {
+    const m = cut(t); if (m < 2) continue;
+    ctx.strokeStyle = t.color;
+    let prev = proj(t.pts[0][1], t.pts[0][2], t.pts[0][3]);
+    for (let i = 1; i < m; i += 4) {
+      ctx.beginPath(); ctx.moveTo(prev[0], prev[1]); let fs = 0, c = 0;
+      for (let j = i; j < Math.min(i + 4, m); j++) { const q = proj(t.pts[j][1], t.pts[j][2], t.pts[j][3]); ctx.lineTo(q[0], q[1]); fs += q[2]; c++; prev = q; }
+      const f = fs / c; ctx.lineWidth = clamp(2.8 * f * f, 1, 6); ctx.globalAlpha = clamp(0.25 + 0.75 * f * f * f, 0.3, 1); ctx.stroke();
+    }
+  }
+  ctx.globalAlpha = 1;
+  // markers: shared start ring, end / playhead dots
+  if (v.length) {
+    const o = proj(0, 0, 0);
+    ctx.strokeStyle = '#fff'; ctx.lineWidth = 2; ctx.beginPath(); ctx.arc(o[0], o[1], 6, 0, 7); ctx.stroke();
+  }
+  for (const t of v) {
+    const m = cut(t); if (!m) continue;
+    const p = t.pts[m - 1], q = proj(p[1], p[2], p[3]);
+    ctx.fillStyle = t.color; ctx.strokeStyle = '#0d0f12'; ctx.lineWidth = 2.5;
+    ctx.beginPath(); ctx.arc(q[0], q[1], 5.5, 0, 7); ctx.fill(); ctx.stroke();
+  }
+  // axis gizmo
+  const gxp = W - 46, gyp = sheetTop - 46, cy = Math.cos(cam.yaw), sy = Math.sin(cam.yaw), cp = Math.cos(cam.pitch), spp = Math.sin(cam.pitch);
+  [[1, 0, 0, 'E', '#ff6b6b'], [0, 1, 0, 'N', '#4cc9f0'], [0, 0, 1, 'Up', '#ffd166']].forEach(([x, y, z, l, c]) => {
+    const x1 = x*cy - y*sy, y1 = x*sy + y*cy, up = z*cp + y1*spp, ex = gxp + x1*22, ey = gyp - up*22;
+    ctx.strokeStyle = c; ctx.lineWidth = 2; ctx.beginPath(); ctx.moveTo(gxp, gyp); ctx.lineTo(ex, ey); ctx.stroke();
+    ctx.fillStyle = c; ctx.font = '600 11px system-ui,sans-serif'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+    ctx.fillText(l, gxp + x1*34, gyp - up*34);
+  });
+}
+new ResizeObserver(() => draw()).observe(cv);
+
+/* gestures: 1 finger orbit, 2 fingers pinch-zoom + pan, wheel zoom, double-tap reset */
+const ptrs = new Map(); let pinch0 = null, lastTap = 0, moved = 0;
+const pinch = () => { const [a, b] = [...ptrs.values()]; return { d: Math.hypot(a.x - b.x, a.y - b.y) || 1, cx: (a.x + b.x) / 2, cy: (a.y + b.y) / 2 }; };
+cv.addEventListener('pointerdown', e => {
+  cv.setPointerCapture(e.pointerId); ptrs.set(e.pointerId, { x: e.clientX, y: e.clientY }); moved = 0;
+  if (ptrs.size === 2) pinch0 = { ...pinch(), zoom: cam.zoom, px: cam.px, py: cam.py };
+});
+cv.addEventListener('pointermove', e => {
+  const p = ptrs.get(e.pointerId); if (!p) return;
+  const dx = e.clientX - p.x, dy = e.clientY - p.y; p.x = e.clientX; p.y = e.clientY; moved += Math.abs(dx) + Math.abs(dy);
+  if (ptrs.size === 1) {
+    if (e.shiftKey || e.buttons === 2 || e.buttons === 4) { cam.px += dx; cam.py += dy; }
+    else { cam.yaw -= dx * 0.009; cam.pitch = clamp(cam.pitch + dy * 0.009, -1.5, 1.5707); markView(''); }
+  } else if (ptrs.size === 2 && pinch0) {
+    const s = pinch(); cam.zoom = clamp(pinch0.zoom * s.d / pinch0.d, 0.1, 50);
+    cam.px = pinch0.px + (s.cx - pinch0.cx); cam.py = pinch0.py + (s.cy - pinch0.cy);
+  }
+  draw();
+});
+const up = e => {
+  ptrs.delete(e.pointerId); if (ptrs.size < 2) pinch0 = null;
+  if (!ptrs.size && moved < 8) { const now = Date.now(); if (now - lastTap < 320) setCam('iso'); lastTap = now; }
+};
+cv.addEventListener('pointerup', up); cv.addEventListener('pointercancel', up);
+cv.addEventListener('contextmenu', e => e.preventDefault());
+cv.addEventListener('wheel', e => { e.preventDefault(); cam.zoom = clamp(cam.zoom * Math.exp(-e.deltaY * 0.0015), 0.1, 50); draw(); }, { passive: false });
+
+function markView(v) { document.querySelectorAll('#views button').forEach(b => b.classList.toggle('on', b.dataset.v === v)); }
+function setCam(v) { cam.yaw = VIEWS[v][0]; cam.pitch = VIEWS[v][1]; cam.zoom = 1; cam.px = cam.py = 0; markView(v); draw(); }
+$('#views').onclick = e => { const b = e.target.closest('button'); if (b) setCam(b.dataset.v); };
+
+/* playback */
+function setPlayIcon() { $('#icoPlay').toggleAttribute('hidden', play.on); $('#icoPause').toggleAttribute('hidden', !play.on); }
+$('#play').onclick = () => {
+  if (!visible().length) return;
+  play.on = !play.on; if (play.on && play.f >= 1) play.f = 0;
+  play.last = performance.now(); setPlayIcon();
+};
+$('#scrub').oninput = e => { play.f = e.target.value / 1000; play.on = false; setPlayIcon(); draw(); };
+
+/* list + filters */
+function renderList() {
+  const v = visible().length;
+  $('#vis').textContent = traces.length ? `${v}/${traces.length} shown` : '';
+  $('#list').innerHTML = traces.length ? traces.slice().reverse().map(t => {
+    const d = new Date(t.at), when = d.toLocaleDateString(undefined, { month: 'short', day: 'numeric' }) + ' ' + d.toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' });
+    return `<li data-id="${esc(t.id)}" class="${t.hidden ? 'off' : ''}">
+      <button class="tg" data-act="tog" aria-pressed="${!t.hidden}"><span class="sw" style="--c:${esc(t.color)}"></span>
+        <span><span class="nm">${esc(t.name)}</span><span class="mt">${esc(when)} · ${t.dur.toFixed(1)} s · ${esc(fmtLen(t.len))}</span></span></button>
+      <button class="del" data-act="del" aria-label="Delete ${esc(t.name)}"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 7h16M9 7V4h6v3M6.5 7l1 13h9l1-13"/></svg></button></li>`;
+  }).join('') : '<li class="none">Nothing recorded yet.</li>';
+  updateBadge();
+}
+function refresh() { save(); renderList(); computeFit(); draw(); }
+$('#list').onclick = e => {
+  const b = e.target.closest('button'); if (!b) return;
+  const id = b.closest('li').dataset.id, i = traces.findIndex(t => t.id === id); if (i < 0) return;
+  if (b.dataset.act === 'tog') { traces[i].hidden = !traces[i].hidden; refresh(); }
+  else {
+    const [gone] = traces.splice(i, 1); refresh();
+    toast(`Deleted ${gone.name}`, 'Undo', () => { traces.splice(Math.min(i, traces.length), 0, gone); refresh(); });
+  }
+};
+$('#all').onclick = () => { traces.forEach(t => t.hidden = false); refresh(); };
+$('#none').onclick = () => { traces.forEach(t => t.hidden = true); refresh(); };
+$('#fold').onclick = () => { const m = sheet.classList.toggle('min'); $('#fold').setAttribute('aria-expanded', !m); draw(); };
+$('#clear').onclick = () => {
+  if (!traces.length) return;
+  $('#dlgP').textContent = `This removes ${traces.length} recording${traces.length > 1 ? 's' : ''} from this browser. It can’t be undone.`;
+  $('#dlg').hidden = false; $('#dno').focus();
+};
+$('#dno').onclick = () => $('#dlg').hidden = true;
+$('#dyes').onclick = () => { traces = []; $('#dlg').hidden = true; play.f = 1; refresh(); toast('All traces deleted'); };
+
+/* sample trace for trying the viewer without a phone */
+$('#demo').onclick = () => {
+  const pts = []; let len = 0;
+  for (let i = 0; i <= 240; i++) {
+    const tt = i / 60, w = tt / 4 * Math.PI * 2;
+    pts.push([+tt.toFixed(3), +(0.25*Math.sin(w)).toFixed(4), +(0.12*Math.sin(2*w)).toFixed(4), +(0.08*(1 - Math.cos(w)) + 0.02*Math.sin(3*w)).toFixed(4)]);
+    if (i) len += Math.hypot(pts[i][1] - pts[i-1][1], pts[i][2] - pts[i-1][2], pts[i][3] - pts[i-1][3]);
+  }
+  addTrace({ pts, len, dur: 4 }); traces[traces.length - 1].name = 'Sample figure-eight'; refresh();
+};
+
+/* main loop */
+function loop(now) {
+  if (view === 'rec') {
+    if (sparkDirty) { drawSpark(); sparkDirty = false; }
+    const el = rec ? now / 1000 - rec.t0 : 0;
+    $('#timer').firstChild.nodeValue = el.toFixed(1);
+    if (sensorsOn && !$('#sensor').classList.contains('warn') && rate)
+      setSensor(`Motion sensor · ${Math.round(rate)} Hz${ori ? '' : ' · no orientation data, trace uses phone axes'}`);
+  } else if (play.on) {
+    const v = visible(), maxDur = Math.max(0.001, ...v.map(t => t.dur));
+    play.f = Math.min(1, play.f + (now - play.last) / 1000 / maxDur);
+    if (play.f >= 1) { play.on = false; setPlayIcon(); }
+    $('#scrub').value = Math.round(play.f * 1000); draw();
+  }
+  play.last = now;
+  requestAnimationFrame(loop);
+}
+updateBadge(); renderList(); computeFit();
+requestAnimationFrame(loop);
+}
+</script>
+</body>
+</html>
