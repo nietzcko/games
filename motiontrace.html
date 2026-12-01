@@ -48,6 +48,7 @@ button:focus-visible,input:focus-visible{outline:2px solid #4cc9f0;outline-offse
 .seg{display:flex;background:var(--panel);border:1px solid var(--line);border-radius:11px;padding:3px}
 .seg button{height:34px;padding:0 12px;border-radius:8px;font-size:14px;color:var(--mute)}
 .seg button.on{background:var(--panel2);color:var(--ink)}
+.hrow{display:flex;gap:8px;flex-wrap:wrap}
 .seg .lab{font-size:12.5px;color:var(--mute);align-self:center;padding:0 6px 0 8px}
 #drift button{height:30px;padding:0 9px;font-size:13px}
 #scale{font-size:13px;color:var(--mute);pointer-events:none}
@@ -120,6 +121,7 @@ li.off .nm{color:var(--mute)}
   <canvas id="cv"></canvas>
   <div class="hud">
     <div class="seg" id="views"><button data-v="face" class="on">Face</button><button data-v="iso">3D</button><button data-v="top">Top</button><button data-v="side">Side</button></div>
+    <div class="hrow"><div class="seg" id="mode"><button data-m="motion">Motion</button><button data-m="pointer">Pointer</button></div><div class="seg"><button id="flat" aria-pressed="false">Flatten</button></div></div>
     <div class="seg" id="drift" aria-label="Drift correction"><span class="lab">Drift</span><button data-l="-1">Auto</button><button data-l="0">Off</button><button data-l="1">Low</button><button data-l="2">Med</button><button data-l="3">High</button></div>
     <div id="scale"></div>
   </div>
@@ -166,8 +168,9 @@ const fmtLen = m => m < 0.01 ? (m*1000).toFixed(0)+' mm' : m < 1 ? (m*100).toFix
 const norm = v => { const l = Math.hypot(v[0], v[1], v[2]) || 1; return [v[0]/l, v[1]/l, v[2]/l]; };
 
 /* ---------- storage ---------- */
-let traces = [], drift = -1;
+let traces = [], drift = -1, mode = 'motion', flat = false;
 try { traces = JSON.parse(localStorage.getItem(KEY)) || []; } catch (e) { traces = []; }
+try { const o = JSON.parse(localStorage.getItem('motiontrace.opts')) || {}; if (o.mode === 'pointer') mode = 'pointer'; flat = !!o.flat; } catch (e) {}
 try { const d = +localStorage.getItem(DKEY); if (d >= -1 && d <= 3 && localStorage.getItem(DKEY) !== null) drift = d; } catch (e) {}
 function save() {
   try { localStorage.setItem(KEY, JSON.stringify(traces)); }
@@ -251,7 +254,7 @@ function onMotion(e) {
   const rot = rr && rr.alpha != null ? Math.hypot(rr.alpha, rr.beta, rr.gamma) : -1;
   live.push(hasA ? w : [w[0], w[1], w[2] - Math.sign(w[2]) * 9.81]); if (live.length > 200) live.shift();
   if (rec) {
-    rec.s.push([now - rec.t0, w[0], w[1], w[2], rot]);
+    rec.s.push([now - rec.t0, w[0], w[1], w[2], rot, ori ? ori.a : NaN, ori ? ori.b : NaN, ori ? ori.g : NaN]);
     rec.gmode = !hasA;
     if (hasG && R) { rec.gz += mul(R, g.x, g.y, g.z)[2]; rec.gn++; }
     if (R) { for (let k = 0; k < 3; k++) { rec.vd[k] -= R[k][2]; rec.ud[k] += R[k][1]; } }
@@ -305,7 +308,17 @@ function buildRaw(r) {
     const p = s[j], q = s[j + 1], u = clamp((tk - p[0]) / ((q[0] - p[0]) || 1), 0, 1);
     a.push([1, 2, 3].map(c => +((p[c] + (q[c] - p[c]) * u) * flip).toFixed(3)).concat(+Math.max(p[4], q[4]).toFixed(1)));
   }
-  return { fs, a, g: r.gmode };
+  // orientation per sample (nearest, since angles wrap) -> enables the drift-free Pointer trace
+  let o;
+  if (s.some(x => !isNaN(x[5]))) {
+    o = []; let last = s.find(x => !isNaN(x[5]));
+    for (let k = 0, j = 0; k < N; k++) {
+      const tk = t0 + k / fs; while (j < s.length - 1 && Math.abs(s[j + 1][0] - tk) <= Math.abs(s[j][0] - tk)) j++;
+      if (!isNaN(s[j][5])) last = s[j];
+      o.push([+last[5].toFixed(2), +last[6].toFixed(2), +last[7].toFixed(2)]);
+    }
+  }
+  return { fs, a, g: r.gmode, o };
 }
 function addTrace(o) {
   const used = new Set(traces.map(t => t.color));
@@ -317,75 +330,129 @@ function addTrace(o) {
 }
 
 /* ---------- reconstruction: acceleration -> path ---------- */
-function highpass(x, fc, fs) {                 // zero-phase 2nd-order Butterworth, zero-padded (we start and end at rest)
-  const w0 = 2 * Math.PI * fc / fs, c = Math.cos(w0), al = Math.sin(w0) / (2 * Math.SQRT1_2), a0 = 1 + al;
-  const b0 = (1 + c) / 2 / a0, b1 = -(1 + c) / a0, a1 = -2 * c / a0, a2 = (1 - al) / a0;
-  const run = s => { const y = new Array(s.length); let x1 = 0, x2 = 0, y1 = 0, y2 = 0;
-    for (let i = 0; i < s.length; i++) { const v = b0*s[i] + b1*x1 + b0*x2 - a1*y1 - a2*y2; x2 = x1; x1 = s[i]; y2 = y1; y1 = v; y[i] = v; } return y; };
-  const pad = Math.ceil(fs * 1.5 / fc), z = new Array(pad).fill(0);
-  return run(run(z.concat(x, z)).reverse()).reverse().slice(pad, pad + x.length);
-}
-function dedrift(V, still, t) {                // each moving stretch starts and ends at rest: remove linear velocity error
-  const n = V.length;
-  for (let i = 1; i < n;) {
-    if (still[i]) { i++; continue; }
-    const s0 = i - 1; let e = i; while (e + 1 < n && !still[e + 1]) e++;
-    const vs = V[s0].slice(), ve = V[e].slice(), span = (t[e] - t[s0]) || 1;
-    for (let k = s0; k <= e; k++) { const f = (t[k] - t[s0]) / span; for (let c = 0; c < 3; c++) V[k][c] -= vs[c] * (1 - f) + ve[c] * f; }
-    i = e + 1;
-  }
-}
-function processRaw(r, level) {
-  const fs = r.fs, S = r.a, n = S.length; if (n < 10) return null;
-  const dt = 1 / fs, t = S.map((_, i) => i * dt);
-  const A = S.map((_, i) => { let x = 0, y = 0, z = 0, c = 0;
-    for (let j = Math.max(0, i - 2); j <= Math.min(n - 1, i + 2); j++) { x += S[j][0]; y += S[j][1]; z += S[j][2]; c++; } return [x/c, y/c, z/c]; });
-  let b0 = [0, 0, 0];
-  if (r.g) { const zs = A.map(v => v[2]).sort((p, q) => p - q); b0 = [0, 0, zs[n >> 1]]; }
-  const hasRot = S.some(v => v[3] >= 0), w = Math.round(fs * 0.08), M = [], Q = [];
-  for (let i = 0; i < n; i++) { let m = 0, q = 0;
-    for (let j = Math.max(0, i - w); j <= Math.min(n - 1, i + w); j++) { m = Math.max(m, Math.hypot(A[j][0] - b0[0], A[j][1] - b0[1], A[j][2] - b0[2])); q = Math.max(q, S[j][3]); }
-    M.push(m); Q.push(q); }
+// Zero-velocity detector in the spirit of SHOE (Skog et al.): windowed energy of linear acceleration and
+// rotation rate, with thresholds adapted to this recording's own noise floor.
+function detectStill(S, A, fs, b0) {
+  const n = S.length, hasRot = S.some(v => v[3] >= 0), w = Math.round(fs * 0.1), t = i => i / fs;
+  const ea = A.map(v => (v[0]-b0[0])**2 + (v[1]-b0[1])**2 + (v[2]-b0[2])**2), er = S.map(v => Math.max(0, v[3])**2);
+  const pre = arr => { const p = [0]; for (const x of arr) p.push(p[p.length - 1] + x); return p; };
+  const pa = pre(ea), pr = pre(er), Ma = [], Mr = [];
+  for (let i = 0; i < n; i++) { const lo = Math.max(0, i - w), hi = Math.min(n - 1, i + w), c = hi - lo + 1;
+    Ma.push((pa[hi + 1] - pa[lo]) / c); Mr.push((pr[hi + 1] - pr[lo]) / c); }
   const pct = (arr, p) => { const s = arr.slice().sort((x, y) => x - y); return s[Math.floor(p * (s.length - 1))]; };
-  const thA = clamp(pct(M, 0.15) * 2.5, 0.2, 0.6), thR = clamp(pct(Q, 0.15) * 2.5, 8, 40);
-  const still = M.map((m, i) => m < thA && (!hasRot || Q[i] < thR));
-  for (let i = 0; i < n;) {                    // short pauses mid-stroke are probably constant-speed motion
+  const thA = clamp(pct(Ma, 0.15) * 4, 0.03, 0.3), thR = clamp(pct(Mr, 0.15) * 4, 50, 1500);
+  const still = Ma.map((m, i) => m / thA + (hasRot ? Mr[i] / thR : 0) < 1);
+  for (let i = 0; i < n;) {                    // a short "pause" mid-stroke is usually constant-speed motion
     if (!still[i]) { i++; continue; }
     let e = i; while (e + 1 < n && still[e + 1]) e++;
-    if (i > 0 && e < n - 1 && t[e] - t[i] < 0.25) for (let k = i; k <= e; k++) still[k] = false;
+    if (i > 0 && e < n - 1 && t(e) - t(i) < 0.2) for (let k = i; k <= e; k++) still[k] = false;
     i = e + 1;
   }
-  if (level < 0) {                             // Auto: longer continuous movement -> stronger drift removal
+  return still;
+}
+
+// Kalman filter + Rauch–Tung–Striebel smoother, state [position, velocity, accel bias] per axis.
+// Zero-velocity updates at rest; optional soft "hand stays near where it started" priors for long movements.
+function smoothPath(A, still, fs, pri) {
+  const n = A.length, dt = 1 / fs, F = [[1, dt, -0.5*dt*dt], [0, 1, -dt], [0, 0, 1]];
+  const g = [0.5*dt*dt, dt], qa = 0.2**2, qb = (pri ? pri.qb : 0.02)**2 * dt;
+  const Q = [[qa*g[0]*g[0], qa*g[0]*g[1], 0], [qa*g[1]*g[0], qa*g[1]*g[1], 0], [0, 0, qb]];
+  const mm = (X, Y) => X.map(r => [0, 1, 2].map(j => r[0]*Y[0][j] + r[1]*Y[1][j] + r[2]*Y[2][j]));
+  const tr = X => [0, 1, 2].map(i => [X[0][i], X[1][i], X[2][i]]);
+  const inv = m => { const [a, b, c] = m[0], [d, e, f] = m[1], [g2, h, i] = m[2];
+    const A0 = e*i - f*h, B0 = -(d*i - f*g2), C0 = d*h - e*g2, det = a*A0 + b*B0 + c*C0;
+    return [[A0, -(b*i - c*h), b*f - c*e], [B0, a*i - c*g2, -(a*f - c*d)], [C0, -(a*h - b*g2), a*e - b*d]].map(r => r.map(x => x / det)); };
+  const Ft = tr(F);
+  let P = [[1e-8, 0, 0], [0, 1e-6, 0], [0, 0, 0.08**2]], X = [[0, 0, 0], [0, 0, 0], [0, 0, 0]];
+  const Xp = [], Pp = [], Xf = [], Pf = [];
+  const upd = (h, r) => {
+    const s = P[h][h] + r, K = [P[0][h] / s, P[1][h] / s, P[2][h] / s];
+    for (let ax = 0; ax < 3; ax++) { const y = -X[ax][h]; X[ax] = X[ax].map((x, i) => x + K[i] * y); }
+    P = P.map((row, i) => row.map((x, j) => x - K[i] * P[h][j]));
+  };
+  for (let k = 0; k < n; k++) {
+    if (k > 0) {
+      X = X.map((x, ax) => { const a = (A[k-1][ax] + A[k][ax]) / 2;
+        return [x[0] + x[1]*dt + 0.5*(a - x[2])*dt*dt, x[1] + (a - x[2])*dt, x[2]]; });
+      P = mm(mm(F, P), Ft).map((r, i) => r.map((x, j) => x + Q[i][j]));
+    }
+    Xp.push(X.map(x => x.slice())); Pp.push(P);
+    if (still[k] || k === 0 || k === n - 1) upd(1, 1e-6);
+    else if (pri) { upd(1, pri.sv**2); upd(0, pri.sp**2); }
+    Xf.push(X.map(x => x.slice())); Pf.push(P);
+  }
+  const Xs = new Array(n); Xs[n - 1] = Xf[n - 1];
+  for (let k = n - 2; k >= 0; k--) {
+    const C = mm(mm(Pf[k], Ft), inv(Pp[k + 1]));
+    Xs[k] = Xf[k].map((x, ax) => { const d = [0, 1, 2].map(i => Xs[k + 1][ax][i] - Xp[k + 1][ax][i]);
+      return [0, 1, 2].map(i => x[i] + C[i][0]*d[0] + C[i][1]*d[1] + C[i][2]*d[2]); });
+  }
+  return Xs.map(x => [x[0][0], x[1][0], x[2][0]]);
+}
+
+const PRI = [null, { sv: 1.5, sp: 2, qb: 0.2 }, { sv: 0.8, sp: 1, qb: 0.3 }, { sv: 0.4, sp: 0.5, qb: 0.5 }];
+function processRaw(r, level) {
+  const fs = r.fs, S = r.a, n = S.length; if (n < 10) return null;
+  const t = S.map((_, i) => i / fs);
+  const A = S.map((_, i) => { let x = 0, y = 0, z = 0, c = 0;
+    for (let j = Math.max(0, i - 1); j <= Math.min(n - 1, i + 1); j++) { x += S[j][0]; y += S[j][1]; z += S[j][2]; c++; } return [x/c, y/c, z/c]; });
+  let b0 = [0, 0, 0];
+  if (r.g) { const zs = A.map(v => v[2]).sort((p, q) => p - q); b0 = [0, 0, zs[n >> 1]]; }
+  const still = detectStill(S, A, fs, b0);
+  if (level < 0) {                             // Auto: longer continuous movement -> stronger priors
     let longest = 0;
     for (let i = 0; i < n;) { if (still[i]) { i++; continue; } let e = i; while (e + 1 < n && !still[e + 1]) e++; longest = Math.max(longest, t[e] - t[i]); i = e + 1; }
-    level = longest < 2.5 ? 1 : longest < 5 ? 2 : 3;
+    level = longest < 2.5 ? 1 : 2;
   }
   const sv = A.filter((_, i) => still[i]);
   const bias = sv.length >= 5 ? [0, 1, 2].map(k => sv.reduce((q, v) => q + v[k], 0) / sv.length) : b0;
   A.forEach(v => { v[0] -= bias[0]; v[1] -= bias[1]; v[2] -= bias[2]; });
-  const V = [[0, 0, 0]];
-  for (let i = 1; i < n; i++) { const p = V[i - 1]; V.push(still[i] ? [0, 0, 0] : [0, 1, 2].map(k => p[k] + (A[i-1][k] + A[i][k]) / 2 * dt)); }
-  dedrift(V, still, t);
-  if (FC[level] > 0) {
-    for (let k = 0; k < 3; k++) { const h = highpass(V.map(v => v[k]), FC[level], fs); V.forEach((v, i) => v[k] = still[i] ? 0 : h[i]); }
-    dedrift(V, still, t);
-  }
-  const P = [[0, 0, 0]];
-  for (let i = 1; i < n; i++) { const p = P[i - 1]; P.push([0, 1, 2].map(k => p[k] + (V[i-1][k] + V[i][k]) / 2 * dt)); }
+  const P = smoothPath(A, still, fs, PRI[level]);
   let a = still.indexOf(false); a = a < 0 ? 0 : Math.max(0, a - 1);
   let b = still.lastIndexOf(false); b = b < 0 ? n - 1 : Math.min(n - 1, b + 1);
   if (b - a < 2) { a = 0; b = n - 1; }
-  const o = P[a], pts = []; let len = 0;
-  for (let i = a; i <= b; i++) pts.push([+(t[i] - t[a]).toFixed(3), +(P[i][0] - o[0]).toFixed(4), +(P[i][1] - o[1]).toFixed(4), +(P[i][2] - o[2]).toFixed(4)]);
+  return finish(P.slice(a, b + 1), fs);
+}
+function finish(P, fs) {
+  const o = P[0], pts = []; let len = 0;
+  P.forEach((p, i) => pts.push([+(i / fs).toFixed(3), +(p[0] - o[0]).toFixed(4), +(p[1] - o[1]).toFixed(4), +(p[2] - o[2]).toFixed(4)]));
   for (let i = 1; i < pts.length; i++) len += Math.hypot(pts[i][1] - pts[i-1][1], pts[i][2] - pts[i-1][2], pts[i][3] - pts[i-1][3]);
   return { pts, len, dur: pts[pts.length - 1][0] };
 }
+// Pointer trace (after GyroPen, Deselaers et al.): where the back of the phone points, projected onto a
+// virtual canvas 50 cm away. Uses orientation only, so it does not drift like double-integrated acceleration.
+function pointerPath(r) {
+  if (!r.o) return null;
+  const D = r.o.map(o => { const R = rotM({ a: o[0], b: o[1], g: o[2] }); return [[-R[0][2], -R[1][2], -R[2][2]], [R[0][1], R[1][1], R[2][1]]]; });
+  const m = norm(D.reduce((s, d) => [s[0] + d[0][0], s[1] + d[0][1], s[2] + d[0][2]], [0, 0, 0]));
+  const U = norm(D.reduce((s, d) => [s[0] + d[1][0], s[1] + d[1][1], s[2] + d[1][2]], [0, 0, 0]));
+  const cross = (a, b) => [a[1]*b[2] - a[2]*b[1], a[2]*b[0] - a[0]*b[2], a[0]*b[1] - a[1]*b[0]];
+  const right = norm(cross(m, U)), upv = cross(right, m), L = 0.5;
+  const P = D.map(([d]) => { const s = Math.max(0.2, d[0]*m[0] + d[1]*m[1] + d[2]*m[2]);
+    const x = (d[0]*right[0] + d[1]*right[1] + d[2]*right[2]) / s * L, y = (d[0]*upv[0] + d[1]*upv[1] + d[2]*upv[2]) / s * L;
+    return [right[0]*x + upv[0]*y, right[1]*x + upv[1]*y, right[2]*x + upv[2]*y]; });
+  const Sm = P.map((_, i) => { const q = [0, 0, 0]; let c = 0;   // light smoothing of sensor jitter
+    for (let j = Math.max(0, i - 3); j <= Math.min(P.length - 1, i + 3); j++) { q[0] += P[j][0]; q[1] += P[j][1]; q[2] += P[j][2]; c++; }
+    return q.map(v => v / c); });
+  return finish(Sm, r.fs);
+}
+// Flatten: project onto the best-fit plane (air drawing is mostly planar; removes out-of-plane drift).
+function flatten(p) {
+  const pts = p.pts, m = [0, 0, 0], C = [[0,0,0],[0,0,0],[0,0,0]];
+  pts.forEach(q => { for (let k = 0; k < 3; k++) m[k] += q[k+1] / pts.length; });
+  for (const q of pts) for (let i = 0; i < 3; i++) for (let j = 0; j < 3; j++) C[i][j] += (q[i+1] - m[i]) * (q[j+1] - m[j]);
+  const n = eigSym(C)[0].vec;
+  const out = pts.map(q => { const d = (q[1] - m[0])*n[0] + (q[2] - m[1])*n[1] + (q[3] - m[2])*n[2]; return [q[1] - d*n[0], q[2] - d*n[1], q[3] - d*n[2]]; });
+  const r = finish(out, 1); r.pts.forEach((q, i) => q[0] = pts[i][0]); r.dur = p.dur; return r;
+}
 const cache = new Map();
 function getP(t) {
-  if (!t.raw) return t.pts ? { pts: t.pts, len: t.len, dur: t.dur } : null;
-  const k = t.id + ':' + drift;
-  if (!cache.has(k)) cache.set(k, processRaw(t.raw, drift));
-  return cache.get(k);
+  const k = [t.id, mode, drift, flat].join(':');
+  if (cache.has(k)) return cache.get(k);
+  let p = mode === 'pointer' ? (t.raw ? pointerPath(t.raw) : null)
+        : t.raw ? processRaw(t.raw, drift) : t.pts ? { pts: t.pts, len: t.len, dur: t.dur } : null;
+  if (p && flat && p.pts.length > 3) p = flatten(p);
+  cache.set(k, p); return p;
 }
 window.MotionTrace = { processRaw };
 
@@ -563,6 +630,15 @@ function setCam(v) {
   cam.yaw = ang[0]; cam.pitch = ang[1]; cam.zoom = 1; cam.px = cam.py = 0; markView(v); draw();
 }
 $('#views').onclick = e => { const b = e.target.closest('button'); if (b) setCam(b.dataset.v); };
+function markOpts() {
+  document.querySelectorAll('#mode button').forEach(b => b.classList.toggle('on', b.dataset.m === mode));
+  $('#flat').classList.toggle('on', flat); $('#flat').setAttribute('aria-pressed', flat);
+  $('#drift').hidden = mode === 'pointer';
+  try { localStorage.setItem('motiontrace.opts', JSON.stringify({ mode, flat })); } catch (e) {}
+}
+function optsChanged() { markOpts(); renderList(); computeFit(); if (document.querySelector('#views button.on')) setCam(camMode); else draw(); }
+$('#mode').onclick = e => { const b = e.target.closest('button'); if (b) { mode = b.dataset.m; optsChanged(); } };
+$('#flat').onclick = () => { flat = !flat; optsChanged(); };
 function markDrift() { document.querySelectorAll('#drift button').forEach(b => b.classList.toggle('on', +b.dataset.l === drift)); }
 $('#drift').onclick = e => {
   const b = e.target.closest('button'); if (!b) return;
@@ -584,7 +660,7 @@ function renderList() {
   $('#vis').textContent = traces.length ? `${v}/${traces.length} shown` : '';
   $('#list').innerHTML = traces.length ? traces.slice().reverse().map(t => {
     const d = new Date(t.at), when = d.toLocaleDateString(undefined, { month: 'short', day: 'numeric' }) + ' ' + d.toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' });
-    const p = getP(t), meta = p ? `${p.dur.toFixed(1)} s · ${fmtLen(p.len)}` : 'no movement';
+    const p = getP(t), meta = p ? `${p.dur.toFixed(1)} s · ${fmtLen(p.len)}` : mode === 'pointer' ? 'no pointer data' : 'no movement';
     return `<li data-id="${esc(t.id)}" class="${t.hidden ? 'off' : ''}">
       <button class="tg" data-act="tog" aria-pressed="${!t.hidden}"><span class="sw" style="--c:${esc(t.color)}"></span>
         <span><span class="nm">${esc(t.name)}</span><span class="mt">${esc(when)} · ${esc(meta)}</span></span></button>
@@ -639,7 +715,7 @@ function loop(now) {
   play.last = now;
   requestAnimationFrame(loop);
 }
-markDrift(); updateBadge(); renderList(); computeFit();
+markDrift(); markOpts(); updateBadge(); renderList(); computeFit();
 requestAnimationFrame(loop);
 }
 </script>
