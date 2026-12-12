@@ -37,6 +37,21 @@
   .mapbtn.on .sw{background:var(--green)}
   .mapbtn.on .sw i{left:19px}
   .mapbtn[hidden]{display:none}
+  .tvbar{position:absolute;right:12px;top:12px;display:flex;gap:8px}
+  .tvbar .mapbtn{position:static;padding:8px 14px}
+  .mapbtn.icon{padding:8px 12px;font-size:18px}
+  .tvonly{display:none!important}
+  body.tv{overflow:hidden}
+  body.tv .stage{position:fixed!important;inset:0;height:auto!important;min-height:0;border:0;border-radius:0;z-index:50;top:0}
+  body.tv .tvonly{display:flex!important}
+  body.tv .mapbtn{font-size:clamp(14px,1.6vw,26px)}
+  body.tv .seed{font-size:clamp(12px,1.2vw,20px)}
+  body.tv .toast{font-size:clamp(14px,1.6vw,28px)}
+  /* phone turned sideways: give the map the whole screen height */
+  @media (orientation:landscape) and (max-height:600px){
+    header{padding:6px 12px 2px} .sub{display:none} h1{font-size:18px}
+    .stage{height:calc(100dvh - 52px)!important;min-height:0}
+  }
   .seed{position:absolute;right:12px;bottom:10px;font-size:12px;color:#fff;background:rgba(0,0,0,.25);padding:3px 9px;border-radius:999px;font-weight:700}
   aside{display:flex;flex-direction:column;gap:12px}
   .card{background:var(--card);border-radius:18px;padding:14px;box-shadow:0 4px 0 rgba(29,35,64,.12)}
@@ -104,6 +119,11 @@
     <svg id="map" xmlns="http://www.w3.org/2000/svg"></svg>
     <div class="toast" id="toast"></div>
     <div class="seed" id="seed"></div>
+    <div class="tvbar">
+      <button class="mapbtn icon tvonly" id="tvGen" title="New track">🎲</button>
+      <button class="mapbtn icon tvonly" id="tvTrain" title="Train">⏯</button>
+      <button class="mapbtn" id="tvBtn" title="Big screen">📺 <span id="tvTxt">TV</span></button>
+    </div>
     <button class="mapbtn" id="crossBtn"><span class="sw"><i></i></span><span id="crossTxt">Under bridge</span></button>
   </div>
   <aside>
@@ -150,6 +170,13 @@
       <div class="row">
         <label class="toggle"><input type="checkbox" id="nums"> Show piece numbers</label>
       </div>
+      <div class="row"><label>↺↻ Turns</label></div>
+      <div class="row"><div class="seg" id="twist">
+        <button data-v="0">Gentle</button>
+        <button data-v="0.5" class="on">Mixed</button>
+        <button data-v="1">Twisty</button>
+      </div></div>
+      <div class="hint" style="margin:-4px 0 10px">Every right turn needs one extra left turn to close the loop, so more curves give twistier tracks.</div>
       <div class="row"><div class="seg" id="theme">
         <button data-v="rainbow" class="on">Rainbow</button>
         <button data-v="classic">Classic grey</button>
@@ -336,17 +363,39 @@ const ENG = (() => {
     return null;
   }
 
-  function mutate(pcs, rnd) {
-    const r = rnd();
+  function mutate(pcs, rnd, twist) {
+    if (twist == null) twist = 0.3;
+    const straightP = twist <= 0 ? 1 : 0.9 - 0.78 * twist;
+    const r = rnd() < straightP ? 0 : 1;
     const offsSet = [[0, 6], [0, 6], [0, 6], [0, 4, 8], [0, 3, 6, 9]];
     const offs = offsSet[Math.floor(rnd() * offsSet.length)];
     const pos = balancedPositions(pcs, rnd, offs);
     if (!pos) return null;
     let seq;
-    if (r < 0.45) seq = Array(1 + Math.floor(rnd() * 3)).fill('S');
+    if (r === 0) seq = Array(1 + Math.floor(rnd() * 3)).fill('S');
     else seq = randPattern(rnd);
     return insertMany(pcs, pos.map(p => ({ pos: p.pos, seq })));
   }
+
+  // how dented a layout is: 1 - area / convex-hull area (0 = perfectly convex)
+  function concavity(pcs) {
+    const { pts } = samples(walk(pcs).segs);
+    const P = pts.map(p => [p.x, p.y]);
+    let A = 0; for (let i = 0; i < P.length; i++) { const a = P[i], b = P[(i + 1) % P.length]; A += a[0] * b[1] - b[0] * a[1]; }
+    A = Math.abs(A) / 2;
+    const S = P.slice().sort((a, b) => a[0] - b[0] || a[1] - b[1]);
+    const cr = (o, a, b) => (a[0] - o[0]) * (b[1] - o[1]) - (a[1] - o[1]) * (b[0] - o[0]);
+    const lo = [], up = [];
+    for (const p of S) { while (lo.length >= 2 && cr(lo[lo.length - 2], lo[lo.length - 1], p) <= 0) lo.pop(); lo.push(p); }
+    for (let i = S.length - 1; i >= 0; i--) { const p = S[i]; while (up.length >= 2 && cr(up[up.length - 2], up[up.length - 1], p) <= 0) up.pop(); up.push(p); }
+    const H = lo.slice(0, -1).concat(up.slice(0, -1));
+    let HA = 0; for (let i = 0; i < H.length; i++) { const a = H[i], b = H[(i + 1) % H.length]; HA += a[0] * b[1] - b[0] * a[1]; }
+    HA = Math.abs(HA) / 2;
+    return HA > 0 ? Math.max(0, 1 - A / HA) : 0;
+  }
+  // share of turns that go against the main direction (0 = all one way)
+  function twistiness(pcs) { const c = counts(pcs); return c.curve ? Math.min(c.left, c.right) / c.curve : 0; }
+  const mirror = pcs => pcs.map(p => (p === 'L' ? 'R' : p === 'R' ? 'L' : p));
 
   function rotateStart(pcs, k) { return pcs.slice(k).concat(pcs.slice(0, k)); }
 
@@ -366,12 +415,13 @@ const ENG = (() => {
     if (!base || !withinInv(base, inv)) return null;
     let cur = base, best = base;
     for (let it = 0; it < 900 && cur.length < target; it++) {
-      const m = mutate(cur, rnd); if (!m) continue;
+      const m = mutate(cur, rnd, opts.twist); if (!m) continue;
       if (m.length > target + 6) continue;
       if (!withinInv(m, inv)) continue;
       const v = validate(m);
       if (!v.ok) continue;
       if (opts.mode === 'loop' && v.crossings) continue; // plain loop: never under the bridge
+      if (opts.maxConc != null && !v.crossings && concavity(m) > opts.maxConc) continue; // keep the outline round
       cur = m; best = m;
     }
     return best;
@@ -404,7 +454,7 @@ const ENG = (() => {
       let pcs = insertMany(base, [{ pos: cand[Math.floor(rnd() * cand.length)], seq: Array(BRIDGE_LEN).fill('S') }]);
       // random mutations, accepting anything closed (validity checked at end)
       const nm = 2 + Math.floor(rnd() * 6);
-      for (let k = 0; k < nm; k++) { const m = mutate(pcs, rnd); if (m) pcs = m; }
+      for (let k = 0; k < nm; k++) { const m = mutate(pcs, rnd, opts.twist); if (m) pcs = m; }
       if (!withinInv(pcs, inv)) continue;
       if (pcs.length > size + 14) continue;
       const v = validate(pcs);
@@ -583,7 +633,7 @@ const ENG = (() => {
     return null;
   }
 
-  return { ENG_MP, dragSolve, centers, TOWERS, R, A30, BRIDGE_LEN, mulberry, walk, validate, samples, pointOn, counts, genLoop, genCross, headings, isClosed, bridgeH, lenOf, mutate, withinInv };
+  return { concavity, twistiness, mirror, ENG_MP, dragSolve, centers, TOWERS, R, A30, BRIDGE_LEN, mulberry, walk, validate, samples, pointOn, counts, genLoop, genCross, headings, isClosed, bridgeH, lenOf, mutate, withinInv };
 })();
 
 
@@ -611,7 +661,7 @@ const BRICK_COLS = ['#EF233C', '#FFD60A', '#2F80ED', '#38B000', '#FF9F1C', '#7B2
 
 const state = {
   mode: 'mix', theme: 'rainbow', size: 38, bridge: true, nums: false,
-  maxS: 16, maxC: 24, useAll: false, ids: [], ox: 0, oy: 0, view: null, sceneBox: null, playing: true, pcs: null, seed: 0, rot: 0
+  maxS: 16, maxC: 24, useAll: false, twist: 0.5, ids: [], ox: 0, oy: 0, view: null, sceneBox: null, playing: true, pcs: null, seed: 0, rot: 0
 };
 
 // ---------- helpers ----------
@@ -645,6 +695,18 @@ const lerpC = (a, b, t) => `rgb(${a.map((v, i) => Math.round(v + (b[i] - v) * t)
 
 // ---------- generation ----------
 function targetSize() { return state.useAll ? state.maxS + state.maxC + (state.bridge ? 1 : 0) : state.size; }
+// per Turns setting: max dent allowed while growing, wanted share of right turns, weight on roundness
+const TURN_CFG = { 0: { cap: 0.025, want: 0, tw: 25, K: 80 }, 0.5: { cap: 0.06, want: 0.12, tw: 12, K: 40 }, 1: { cap: 0.16, want: 0.3, tw: 12, K: 10 } };
+const turnCfg = () => TURN_CFG[state.twist] || TURN_CFG[0.5];
+function pickBest(cands, SIZE, rnd, cross) {
+  const c = turnCfg();
+  let best = null, bs = Infinity;
+  for (const p of cands) {
+    const sc = Math.abs(p.length - SIZE) * 0.08 + ENG.concavity(p) * (cross ? c.K / 4 : c.K) + Math.abs(ENG.twistiness(p) - c.want) * c.tw + rnd() * 0.5;
+    if (sc < bs) { bs = sc; best = p; }
+  }
+  return best;
+}
 function generate(opt) {
   const SIZE = (opt && opt.size) || targetSize();
   const inv = { maxS: state.maxS, maxC: state.maxC, maxB: state.bridge ? 1 : 0 };
@@ -656,18 +718,17 @@ function generate(opt) {
     if (!state.bridge) { toast('Going under needs the bridge, switched it on'); state.bridge = true; $('bridge').checked = true; inv.maxB = 1; }
     const cands = []; const t0 = Date.now();
     while (Date.now() - t0 < 1600 && cands.length < 4) {
-      const r = ENG.genCross({ size: SIZE, inv }, rnd, 700);
+      const r = ENG.genCross({ size: SIZE, inv, twist: state.twist }, rnd, 700);
       if (r.pcs) cands.push(r.pcs);
     }
     if (cands.length) {
-      cands.sort((a, b) => Math.abs(a.length - SIZE) - Math.abs(b.length - SIZE));
-      pcs = cands[0];
+      pcs = pickBest(cands, SIZE, rnd, true);
     } else { if (state.mode === 'cross') toast('Going under the bridge needs about 8+ straights and 24+ curves, here is a loop'); }
   }
   if (!pcs) {
     const cands = [];
-    for (let k = 0; k < 6; k++) {
-      const p = ENG.genLoop({ size: SIZE, inv, bridge: state.bridge, mode: state.mode }, rnd);
+    for (let k = 0; k < 14; k++) {
+      const p = ENG.genLoop({ size: SIZE, inv, bridge: state.bridge, mode: state.mode, twist: state.twist, maxConc: turnCfg().cap }, rnd);
       if (p) cands.push(p);
     }
     if (!cands.length) {
@@ -675,11 +736,11 @@ function generate(opt) {
       if (state.maxC >= 12) pcs = 'LLLLLLLLLLLL'.split('');
       toast(state.maxC < 12 ? 'You need at least 12 curves for a loop' : 'Not enough straights for the bridge, made a circle');
     } else {
-      cands.sort((a, b) => Math.abs(a.length - SIZE) - Math.abs(b.length - SIZE) + (rnd() - 0.5) * 6);
-      pcs = cands[0];
+      pcs = pickBest(cands, SIZE, rnd);
     }
   }
   if (!pcs) return;
+  if (rnd() < 0.5) pcs = ENG.mirror(pcs); // run clockwise or anticlockwise
   // start the build at the bridge (or random) and pick a nice rotation
   state.pcs = pcs; state.seed = seed; state.ids = pcs.map((_, i) => i + 1);
   state.ox = 0; state.oy = 0; history.length = 0; updateUndo();
@@ -725,7 +786,7 @@ function render(mode) {
   const scr = smp.pts.map(p => { const q = P(p.x, p.y); x0 = Math.min(x0, q[0]); x1 = Math.max(x1, q[0]); y0 = Math.min(y0, q[1]); y1 = Math.max(y1, q[1]); return q; });
   const box = svg.getBoundingClientRect();
   const aspect = (box.width || 800) / (box.height || 500);
-  const m = 1.2 * U;
+  const m = (document.body.classList.contains('tv') ? 0.45 : 0.7) * U;
   let vx = x0 - m, vy = y0 - m, vw = x1 - x0 + 2 * m, vh = y1 - y0 + 2 * m;
   if (mode === 'freeze' && state.view) { ({ vx, vy, vw, vh } = state.view); }
   else if (mode === 'keep' && state.view) { // keep the camera still, only grow if the track leaves it
@@ -1202,6 +1263,7 @@ function segCtl(id, key, cb) {
 }
 segCtl('mode', 'mode', generate);
 segCtl('theme', 'theme', () => render('keep'));
+segCtl('twist', 'twist', () => { state.twist = +state.twist; generate(); });
 const sizeLabel = () => { if (state.useAll) { $('sizeV').textContent = 'Using my pieces'; return; } const v = +$('size').value; $('sizeV').textContent = v < 32 ? `Small · ~${v} pcs` : v < 50 ? `Medium · ~${v} pcs` : `Large · ~${v} pcs`; };
 $('size').oninput = sizeLabel; $('size').onchange = () => { state.size = +$('size').value; generate(); };
 $('bridge').onchange = () => { state.bridge = $('bridge').checked; if (!state.bridge && state.mode === 'cross') { $('mode').querySelector('[data-v=loop]').click(); } else generate(); };
@@ -1211,6 +1273,25 @@ $('maxS').onchange = () => { state.maxS = Math.max(0, +$('maxS').value || 0); $(
 $('maxC').onchange = () => { state.maxC = Math.max(12, +$('maxC').value || 12); $('maxC').value = state.maxC; regen(); };
 $('gen').onclick = generate;
 $('undo').onclick = undo;
+function setTV(on) {
+  document.body.classList.toggle('tv', on);
+  $('tvTxt').textContent = on ? 'Exit' : 'TV';
+  const de = document.documentElement;
+  try {
+    if (on && !document.fullscreenElement && de.requestFullscreen) de.requestFullscreen().catch(() => {});
+    if (!on && document.fullscreenElement) document.exitFullscreen().catch(() => {});
+  } catch (e) {}
+  setTimeout(() => { lastAspect = null; if (state.pcs) render('new'); }, 120);
+  setTimeout(() => { if (state.pcs) render('new'); }, 600); // after fullscreen settles
+}
+$('tvBtn').onclick = () => setTV(!document.body.classList.contains('tv'));
+$('tvGen').onclick = generate;
+$('tvTrain').onclick = () => $('play').click();
+document.addEventListener('fullscreenchange', () => { if (!document.fullscreenElement && document.body.classList.contains('tv')) setTV(false); });
+document.addEventListener('keydown', e => {
+  if (e.key === 'Escape' && document.body.classList.contains('tv')) setTV(false);
+  if ((e.key === 't' || e.key === 'T') && !/INPUT|TEXTAREA/.test(document.activeElement.tagName)) setTV(!document.body.classList.contains('tv'));
+});
 $('crossBtn').onclick = () => {
   const want = !state.crosses;
   const before = { pcs: state.pcs, ids: state.ids, ox: state.ox, oy: state.oy, seed: state.seed, mode: state.mode };
@@ -1225,7 +1306,11 @@ document.querySelectorAll('.stepper button').forEach(b => b.onclick = () => {
 });
 $('useAll').onchange = () => { state.useAll = $('useAll').checked; $('size').disabled = state.useAll; sizeLabel(); generate(); };
 $('play').onclick = () => { state.playing = !state.playing; $('play').textContent = state.playing ? '⏸ Train' : '▶ Train'; };
-let rz; window.addEventListener('resize', () => { clearTimeout(rz); rz = setTimeout(() => { if (state.pcs) render('fit'); }, 200); });
+let rz, lastAspect = null; window.addEventListener('resize', () => { clearTimeout(rz); rz = setTimeout(() => {
+  if (!state.pcs || drag) return;
+  const r = svg.getBoundingClientRect(), wide = r.width > r.height;
+  render(lastAspect !== null && lastAspect !== wide ? 'new' : 'fit'); lastAspect = wide;
+}, 200); });
 
 sizeLabel();
 generate();
