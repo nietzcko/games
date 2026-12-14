@@ -1,0 +1,375 @@
+<!DOCTYPE html>
+<html lang="hu">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Darts Bajnokság – Tabella</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Oswald:wght@500;700&family=Inter:wght@400;600;700&display=swap" rel="stylesheet">
+<style>
+  :root{
+    --bg:#0e1310; --panel:#151c18; --panel-2:#1b241f; --line:#2a352f;
+    --text:#f2ead8; --muted:#a3a897; --red:#d23b2e; --green:#22895a;
+    --gold:#e3b341; --silver:#c9ced6; --bronze:#c47a3f;
+  }
+  *{box-sizing:border-box}
+  html,body{margin:0}
+  body{
+    background:
+      radial-gradient(1200px 500px at 50% -200px, #1d2a22 0%, transparent 70%),
+      var(--bg);
+    color:var(--text);
+    font:15px/1.45 Inter, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+    min-height:100vh;
+  }
+  .wrap{max-width:960px;margin:0 auto;padding:28px 16px 48px}
+
+  header{display:flex;align-items:center;gap:18px;margin-bottom:22px}
+  .board{
+    width:64px;height:64px;border-radius:50%;flex:none;position:relative;
+    background:
+      radial-gradient(circle, var(--red) 0 9%, var(--green) 9% 16%, transparent 16%),
+      repeating-conic-gradient(#111 0 9deg, var(--text) 9deg 18deg);
+    box-shadow:0 0 0 4px #111, 0 0 0 6px var(--red), 0 8px 24px rgba(0,0,0,.5);
+  }
+  .board::after{ /* double & treble rings */
+    content:"";position:absolute;inset:0;border-radius:50%;
+    background:radial-gradient(circle, transparent 54%, rgba(210,59,46,.85) 54% 60%, transparent 60% 88%, rgba(34,137,90,.85) 88% 94%, transparent 94%);
+  }
+  h1{font-family:Oswald, Impact, sans-serif;font-weight:700;letter-spacing:.02em;
+     font-size:clamp(28px,6vw,44px);line-height:1;margin:0;text-transform:uppercase}
+  .sub{color:var(--muted);margin-top:6px;font-size:14px}
+
+  .tabs{display:flex;gap:8px;flex-wrap:wrap;margin:0 0 16px}
+  .tabs button{
+    font:600 14px Inter,system-ui,sans-serif;color:var(--text);background:var(--panel);
+    border:1px solid var(--line);border-radius:999px;padding:8px 14px;cursor:pointer
+  }
+  .tabs button[aria-selected="true"]{background:var(--red);border-color:var(--red)}
+
+  .leader{
+    display:none;align-items:center;gap:16px;margin-bottom:16px;padding:16px 18px;
+    background:linear-gradient(90deg, rgba(227,179,65,.16), rgba(227,179,65,.03) 60%, transparent), var(--panel);
+    border:1px solid rgba(227,179,65,.35);border-radius:14px;
+  }
+  .leader.show{display:flex}
+  .leader .crown{font-size:28px}
+  .leader .lbl{font-size:12px;text-transform:uppercase;letter-spacing:.12em;color:var(--gold);font-weight:700}
+  .leader .name{font-family:Oswald,Impact,sans-serif;font-size:26px;line-height:1.1}
+  .leader .stat{margin-left:auto;text-align:right}
+  .leader .stat b{font-family:Oswald,Impact,sans-serif;font-size:30px;display:block;line-height:1}
+  .leader .stat span{color:var(--muted);font-size:12px}
+
+  .card{background:var(--panel);border:1px solid var(--line);border-radius:14px;overflow:hidden}
+  .scroll{overflow-x:auto;-webkit-overflow-scrolling:touch}
+  table{width:100%;border-collapse:collapse;font-variant-numeric:tabular-nums}
+  thead th{
+    position:sticky;top:0;background:var(--panel-2);color:var(--muted);
+    font-size:12px;text-transform:uppercase;letter-spacing:.08em;font-weight:700;
+    text-align:left;padding:12px 14px;border-bottom:1px solid var(--line);white-space:nowrap
+  }
+  tbody td{padding:12px 14px;border-bottom:1px solid var(--line);white-space:nowrap}
+  tbody tr:last-child td{border-bottom:none}
+  tbody tr:hover td{background:rgba(255,255,255,.025)}
+  td.num, th.num{text-align:right}
+  td.name{font-weight:700;width:100%}
+  td.rank{width:1%;text-align:center}
+  .pill{
+    display:inline-grid;place-items:center;min-width:30px;height:30px;padding:0 6px;border-radius:999px;
+    font-family:Oswald,Impact,sans-serif;font-size:16px;background:#232d27;color:var(--text)
+  }
+  tr.p1 .pill{background:var(--gold);color:#1a1405}
+  tr.p2 .pill{background:var(--silver);color:#15181c}
+  tr.p3 .pill{background:var(--bronze);color:#1b0f05}
+  tr.p1 td:first-child{box-shadow:inset 4px 0 0 var(--gold)}
+  tr.p2 td:first-child{box-shadow:inset 4px 0 0 var(--silver)}
+  tr.p3 td:first-child{box-shadow:inset 4px 0 0 var(--bronze)}
+  td.primary{font-family:Oswald,Impact,sans-serif;font-size:18px;color:var(--text)}
+
+  .status{display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap;
+          color:var(--muted);font-size:13px;margin-top:14px}
+  .status button{
+    font:600 13px Inter,system-ui,sans-serif;color:var(--text);background:transparent;
+    border:1px solid var(--line);border-radius:8px;padding:6px 12px;cursor:pointer
+  }
+  .status button:hover{border-color:var(--muted)}
+  .msg{padding:40px 20px;text-align:center;color:var(--muted)}
+  .msg.err{color:#ffb4a8}
+  .msg code{background:#0b0f0d;padding:2px 6px;border-radius:6px;color:var(--text)}
+  .spin{width:28px;height:28px;border-radius:50%;border:3px solid var(--line);border-top-color:var(--red);
+        margin:0 auto 12px;animation:r 0.9s linear infinite}
+  @keyframes r{to{transform:rotate(360deg)}}
+  footer{margin-top:28px;text-align:center;color:#6e7468;font-size:12px}
+  footer a{color:inherit}
+  @media (max-width:560px){
+    tbody td, thead th{padding:10px 10px}
+    .leader .name{font-size:22px}
+  }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header>
+    <div class="board" aria-hidden="true"></div>
+    <div>
+      <h1 id="title">Darts Bajnokság</h1>
+      <div class="sub" id="subtitle">Aktuális állás</div>
+    </div>
+  </header>
+
+  <nav class="tabs" id="tabs" role="tablist" hidden></nav>
+
+  <div class="leader" id="leader">
+    <div class="crown" aria-hidden="true">🎯</div>
+    <div>
+      <div class="lbl" id="leaderLbl">Éllovas</div>
+      <div class="name" id="leaderName"></div>
+    </div>
+    <div class="stat" id="leaderStat"></div>
+  </div>
+
+  <div class="card">
+    <div class="scroll" id="content">
+      <div class="msg"><div class="spin"></div><span id="loadingTxt">Betöltés…</span></div>
+    </div>
+  </div>
+
+  <div class="status">
+    <span id="updated"></span>
+    <button id="refresh" type="button">↻ <span id="refreshTxt">Frissítés</span></button>
+  </div>
+
+  <footer>
+    <a id="srcLink" target="_blank" rel="noopener">Google Sheets</a>
+  </footer>
+</div>
+
+<script>
+/* ===================== SETTINGS – edit these ===================== */
+const CONFIG = {
+  SHEET_ID: "12fxqhCBhL96qMCR05BlcA8Ji5xYLq4hDoBmXIUTcJoM",
+
+  // Tab names to show. Empty = the first tab of the spreadsheet.
+  // Several names = switchable buttons, e.g. ["Tabella", "Meccsek"]
+  SHEET_NAMES: [],
+
+  // Only read part of a tab, e.g. "A1:F20". Empty = the whole tab.
+  RANGE: "",
+
+  TITLE: "Darts Bajnokság",
+  SUBTITLE: "Aktuális állás",
+
+  // Sort by this column header (e.g. "Pont"). Empty = keep the sheet's own order.
+  SORT_BY: "",
+  SORT_DESC: true,
+
+  // Column shown big in the leader box and highlighted in the table.
+  // Empty = auto (SORT_BY, or a column called Pont / Pontszám / Points / Pts).
+  POINTS_COLUMN: "",
+
+  SHOW_LEADER: true,
+  REFRESH_SECONDS: 60,   // 0 = no auto refresh
+
+  LABELS: {
+    leader: "Éllovas",
+    loading: "Betöltés…",
+    refresh: "Frissítés",
+    updated: "Frissítve",
+    empty: "Nincs adat a táblázatban.",
+    error: "Nem sikerült betölteni a táblázatot.",
+    errorHint: "Ellenőrizd, hogy a Google Sheet meg van-e osztva így: <code>Bárki, aki rendelkezik a linkkel – Megtekintő</code>.",
+    source: "Adatok: Google Sheets"
+  }
+};
+/* ================================================================= */
+
+const L = CONFIG.LABELS;
+const $ = id => document.getElementById(id);
+let currentSheet = CONFIG.SHEET_NAMES[0] || "";
+let timer = null;
+
+$("title").textContent = CONFIG.TITLE;
+$("subtitle").textContent = CONFIG.SUBTITLE;
+document.title = CONFIG.TITLE + " – " + CONFIG.SUBTITLE;
+$("leaderLbl").textContent = L.leader;
+$("loadingTxt").textContent = L.loading;
+$("refreshTxt").textContent = L.refresh;
+$("srcLink").textContent = L.source;
+$("srcLink").href = "https://docs.google.com/spreadsheets/d/" + CONFIG.SHEET_ID + "/htmlview";
+
+/* ---------- Load via JSONP (no CORS issues on GitHub Pages) ---------- */
+function loadSheet(sheet){
+  return new Promise((resolve, reject) => {
+    const cb = "__gviz_" + Date.now() + "_" + Math.floor(Math.random() * 1e6);
+    const s = document.createElement("script");
+    const t = setTimeout(() => { cleanup(); reject(new Error("timeout")); }, 15000);
+    function cleanup(){ clearTimeout(t); try{ delete window[cb]; }catch(e){ window[cb] = undefined; } s.remove(); }
+    window[cb] = resp => {
+      cleanup();
+      if (!resp || resp.status === "error") {
+        const e = resp && resp.errors && resp.errors[0];
+        reject(new Error(e ? (e.detailed_message || e.message) : "error"));
+      } else resolve(resp.table);
+    };
+    const p = new URLSearchParams({ tqx: "out:json;responseHandler:" + cb, _: Date.now() });
+    if (sheet) p.set("sheet", sheet);
+    if (CONFIG.RANGE) p.set("range", CONFIG.RANGE);
+    s.src = "https://docs.google.com/spreadsheets/d/" + CONFIG.SHEET_ID + "/gviz/tq?" + p.toString();
+    s.onerror = () => { cleanup(); reject(new Error("network")); };
+    document.head.appendChild(s);
+  });
+}
+
+/* ---------- Turn the gviz table into headers + rows ---------- */
+function toGrid(table){
+  const val = c => c == null ? "" : (c.f != null ? String(c.f) : (c.v == null ? "" : String(c.v)));
+  let headers = (table.cols || []).map(c => (c.label || "").trim());
+  let rows = (table.rows || []).map(r => headers.map((_, i) => val(((r && r.c) || [])[i]).trim()));
+
+  // No header labels detected → use the first row that has 2+ filled cells
+  if (headers.every(h => !h)) {
+    const i = rows.findIndex(r => r.filter(Boolean).length >= 2);
+    if (i >= 0) { headers = rows[i]; rows = rows.slice(i + 1); }
+  }
+  rows = rows.filter(r => r.some(Boolean));
+
+  // Drop columns that are completely empty
+  const keep = headers.map((h, i) => !!h || rows.some(r => r[i]));
+  headers = headers.filter((_, i) => keep[i]);
+  rows = rows.map(r => r.filter((_, i) => keep[i]));
+  return { headers, rows };
+}
+
+function num(s){
+  const t = String(s).replace(/\s| /g, "").replace(",", ".");
+  return /^[+-]?\d+(\.\d+)?%?$/.test(t) ? parseFloat(t) : NaN;
+}
+const norm = s => String(s).toLowerCase().normalize("NFD").replace(/[̀-ͯ]/g, "").trim();
+
+/* ---------- Render ---------- */
+function render({ headers, rows }){
+  const content = $("content");
+  if (!headers.length || !rows.length) {
+    content.innerHTML = '<div class="msg">' + L.empty + "</div>";
+    $("leader").classList.remove("show");
+    return;
+  }
+
+  const isNum = headers.map((_, i) => {
+    const vals = rows.map(r => r[i]).filter(Boolean);
+    return vals.length > 0 && vals.filter(v => !isNaN(num(v))).length / vals.length >= 0.8;
+  });
+
+  // Sorting
+  if (CONFIG.SORT_BY) {
+    const si = headers.findIndex(h => norm(h) === norm(CONFIG.SORT_BY));
+    if (si >= 0) {
+      rows = rows.slice().sort((a, b) => {
+        const x = num(a[si]), y = num(b[si]);
+        const d = (isNaN(x) || isNaN(y)) ? String(a[si]).localeCompare(String(b[si]), "hu") : x - y;
+        return CONFIG.SORT_DESC ? -d : d;
+      });
+    }
+  }
+
+  // Rank column: header like "#", "Hely", "Helyezés", "Rank", "Pos" in first column
+  const rankRe = /^(#|no\.?|nr\.?|hely|helyezes|helyezett|sorrend|rank|pos\.?|position|place|h\.)$/;
+  let rankIdx = rankRe.test(norm(headers[0])) ? 0 : -1;
+  const addRank = rankIdx === -1 || !!CONFIG.SORT_BY;
+  if (CONFIG.SORT_BY && rankIdx === 0) {        // sheet's own rank is stale after re-sorting
+    headers = headers.slice(1); rows = rows.map(r => r.slice(1)); isNum.shift(); rankIdx = -1;
+  }
+
+  // Name column: first non-numeric column (after rank)
+  const nameIdx = headers.findIndex((_, i) => i !== rankIdx && !isNum[i]);
+
+  // Points column
+  let ptsIdx = -1;
+  const wanted = CONFIG.POINTS_COLUMN || CONFIG.SORT_BY;
+  if (wanted) ptsIdx = headers.findIndex(h => norm(h) === norm(wanted));
+  if (ptsIdx < 0) ptsIdx = headers.findIndex((h, i) => isNum[i] && /^(pont|pontok|pontszam|points?|pts|p)$/.test(norm(h)));
+
+  const esc = s => String(s).replace(/[&<>"']/g, c => ({ "&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;" }[c]));
+
+  let html = "<table><thead><tr>";
+  if (addRank) html += '<th class="num">#</th>';
+  headers.forEach((h, i) => {
+    html += '<th class="' + (isNum[i] && i !== nameIdx ? "num" : "") + '">' + esc(i === rankIdx ? (h || "#") : h) + "</th>";
+  });
+  html += "</tr></thead><tbody>";
+
+  rows.forEach((r, n) => {
+    const place = addRank ? n + 1 : (num(r[rankIdx]) || n + 1);
+    const cls = place <= 3 ? "p" + place : "";
+    html += '<tr class="' + cls + '">';
+    if (addRank) html += '<td class="rank"><span class="pill">' + place + "</span></td>";
+    r.forEach((v, i) => {
+      if (i === rankIdx) { html += '<td class="rank"><span class="pill">' + esc(v) + "</span></td>"; return; }
+      const c = [];
+      if (i === nameIdx) c.push("name");
+      else if (isNum[i]) c.push("num");
+      if (i === ptsIdx) c.push("primary");
+      html += '<td class="' + c.join(" ") + '">' + esc(v) + "</td>";
+    });
+    html += "</tr>";
+  });
+  html += "</tbody></table>";
+  content.innerHTML = html;
+
+  // Leader box
+  const lead = $("leader");
+  if (CONFIG.SHOW_LEADER && nameIdx >= 0 && rows[0][nameIdx]) {
+    $("leaderName").textContent = rows[0][nameIdx];
+    $("leaderStat").innerHTML = ptsIdx >= 0
+      ? "<b>" + esc(rows[0][ptsIdx]) + "</b><span>" + esc(headers[ptsIdx]) + "</span>"
+      : "";
+    lead.classList.add("show");
+  } else lead.classList.remove("show");
+}
+
+function showError(err){
+  console.error(err);
+  $("content").innerHTML = '<div class="msg err"><p><b>' + L.error + "</b></p><p>" + L.errorHint + "</p></div>";
+  $("leader").classList.remove("show");
+}
+
+async function refresh(){
+  try {
+    const table = await loadSheet(currentSheet);
+    render(toGrid(table));
+    const t = new Date().toLocaleTimeString("hu-HU", { hour: "2-digit", minute: "2-digit" });
+    $("updated").textContent = L.updated + ": " + t;
+  } catch (e) { showError(e); }
+}
+
+function schedule(){
+  clearInterval(timer);
+  if (CONFIG.REFRESH_SECONDS > 0) timer = setInterval(() => { if (!document.hidden) refresh(); }, CONFIG.REFRESH_SECONDS * 1000);
+}
+
+/* Tabs */
+if (CONFIG.SHEET_NAMES.length > 1) {
+  const nav = $("tabs");
+  nav.hidden = false;
+  CONFIG.SHEET_NAMES.forEach(name => {
+    const b = document.createElement("button");
+    b.type = "button"; b.role = "tab"; b.textContent = name;
+    b.setAttribute("aria-selected", name === currentSheet);
+    b.onclick = () => {
+      currentSheet = name;
+      nav.querySelectorAll("button").forEach(x => x.setAttribute("aria-selected", x === b));
+      $("content").innerHTML = '<div class="msg"><div class="spin"></div>' + L.loading + "</div>";
+      refresh(); schedule();
+    };
+    nav.appendChild(b);
+  });
+}
+
+$("refresh").onclick = refresh;
+document.addEventListener("visibilitychange", () => { if (!document.hidden) refresh(); });
+refresh();
+schedule();
+</script>
+</body>
+</html>
