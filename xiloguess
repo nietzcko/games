@@ -1,0 +1,260 @@
+<!DOCTYPE html>
+<html lang="hu"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Xiloguess</title>
+<meta name="claude:search" content="A xylophone music guessing game in Hungarian, with Hungarian folk and children's songs. The player gets a list of colors, taps the matching colored bars to play a mystery tune, and picks which song it is from four answers at any time to win stars. Looks like a wooden toy xylophone with eight rainbow bars on a deep plum background. Also known as a name that tune or play by color game.">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Baloo+2:wght@500;700;800&display=swap">
+<style>
+:root{color-scheme:dark;--bg:#3a1548;--deep:#280c34;--ink:#fff;--soft:#e6cdef;--paper:#fff;--dark:#2c0f38;--sun:#ffd23f}
+*{box-sizing:border-box;min-width:0}
+html,body{height:100%}
+body{margin:0;background:var(--bg);color:var(--ink);font:500 17px/1.4 "Baloo 2","Trebuchet MS",sans-serif;overflow-x:clip}
+main{max-width:760px;height:100%;min-height:460px;margin:auto;padding:12px 12px 24px;display:grid;gap:12px;grid-template:"t a" minmax(46px,8fr) "c c" minmax(80px,15fr) "x x" 38fr "p p" minmax(100px,19fr)/minmax(0,1fr) auto}
+h1{grid-area:t;align-self:center;font-size:clamp(34px,10vw,46px);line-height:1;margin:0;font-weight:800}
+#top{grid-area:c;background:var(--paper);color:var(--dark);border-radius:18px;padding:7px 10px;display:grid;align-content:stretch}
+#say{align-self:center;text-align:center;font-size:clamp(19px,3.6vw,26px);line-height:1.2;font-weight:700;margin:0}
+body:not(.end) #say{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}
+#chips{height:100%;overflow:hidden;display:flex;flex-wrap:wrap;align-content:center;justify-content:center;gap:4px;list-style:none;margin:0;padding:3px}
+#chips li{height:calc(36px*var(--k,1));width:calc(var(--w)*var(--k,1));font-size:calc(19px*var(--k,1));line-height:1;border-radius:calc(11px*var(--k,1));display:grid;place-items:center;font-weight:800;color:var(--dark);background:var(--c)}
+#chips .done{opacity:.28}
+#chips .now{outline:3px solid var(--dark);outline-offset:0}
+#chips .oops{animation:oops .3s}@keyframes oops{25%{transform:translateX(-5px)}75%{transform:translateX(5px)}}
+button{font:inherit;font-weight:700;color:var(--dark);border:0;cursor:pointer;touch-action:manipulation;-webkit-tap-highlight-color:transparent}
+button:focus-visible{outline:4px solid #1673ff;outline-offset:2px}
+.b{min-height:44px;padding:8px 18px;border-radius:14px;background:#eedff3}
+.b:hover{background:#e2cbea}
+#again{grid-area:a;font-size:20px;line-height:1.05;margin-right:18vw;background:#eedff3}
+.end #again{background:var(--sun)}#again:disabled{opacity:.5;cursor:default}
+#picks{grid-area:p;display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}
+#picks .b{line-height:1.05;padding:4px 10px;font-size:clamp(17px,4.7vw,22px)}
+#picks .no{background:#f3eef5;color:#77627f;text-decoration:line-through;cursor:default}
+#picks .yes{background:#2fbf62;color:#06270f}
+.end #picks{visibility:hidden}
+[hidden]{display:none!important}
+#xy{position:relative;overflow:clip;grid-area:x;user-select:none;-webkit-user-select:none}
+#wood{position:absolute;inset:0;width:100%;height:100%}
+#bars{position:absolute;inset:0;display:flex;align-items:center;gap:1.2%;padding:0 2.5%}
+#bars button{flex:1;height:92%;border-radius:12px;background:linear-gradient(90deg,#fff5,#fff0 35%,#0000 70%,#0002),var(--c);box-shadow:0 7px 0 #0005;position:relative;padding:0;font-size:22px;font-weight:800;touch-action:none}
+#bars button::before,#bars button::after{content:"";position:absolute;left:50%;width:13px;height:13px;margin-left:-6.5px;border-radius:50%;background:radial-gradient(circle at 35% 30%,#fff,#a9a3ad 55%,#5d5563)}
+#bars button::before{top:9%}#bars button::after{bottom:9%}
+#bars .hit{animation:hit .3s}
+@keyframes hit{0%{transform:translateY(6px);filter:brightness(1.35)}100%{transform:none}}
+#mal{position:absolute;left:0;top:0;width:58px;height:150px;pointer-events:none;transition:transform .12s ease-out;transform-origin:29px 29px;filter:none}
+#mal.tap svg{animation:tap .2s}#mal svg{transform-origin:50% 100%;overflow:visible}
+@keyframes tap{40%{transform:scale(.86)}}
+@media(max-width:480px),(max-height:520px){#bars button{border-radius:9px}#mal{width:44px;height:114px}}
+/* phone on its side: colors on top, answers in one row, xylophone below */
+@media(max-height:520px) and (min-width:540px){
+main{max-width:none;min-height:240px;padding:2px 6px 14px;gap:9px;grid-template:"t c a" 78px "p p p" 44px "x x x" minmax(0,1fr)/62px minmax(0,1fr) 100px}
+h1{font-size:13.5px}#top{padding:4px 8px;border-radius:14px}
+#again{margin:0;padding:4px}
+#picks{grid-template-columns:repeat(4,minmax(0,1fr));gap:9px}#picks .b{font-size:17px;line-height:1;padding:3px 8px}
+#bars button{font-size:26px;border-radius:12px}#bars button::before,#bars button::after{width:10px;height:10px;margin-left:-5px}
+#mal{width:34px;height:88px}
+}
+@media(prefers-reduced-motion:reduce){#bars .hit,#mal.tap svg,#chips .oops{animation:none}#mal{transition:none}}
+</style></head><body><main>
+<h1>Xiloguess</h1>
+<button class="b" id="again">Elölről</button>
+<section id="top"><p id="say" aria-live="polite"></p><ol id="chips" aria-label="Eljátszandó színek"></ol></section>
+<section id="xy" aria-label="Xilofon">
+<svg id="wood" viewBox="0 0 100 100" preserveAspectRatio="none" aria-hidden="true"><path d="M1 20H99V34H1Z" fill="#8a4b22"/><path d="M1 20H99V30H1Z" fill="#d98f4e"/><path d="M1 68H99V82H1Z" fill="#8a4b22"/><path d="M1 68H99V78H1Z" fill="#d98f4e"/></svg>
+<div id="bars"></div>
+<div id="mal" aria-hidden="true"><svg viewBox="0 0 58 150" width="100%" height="100%"><path d="M25 50h8l3 96a7 5 0 0 1-14 0z" fill="#f0b476"/><path d="M30 50h3l3 96q0 5-6 5z" fill="#b9713a"/><circle cx="29" cy="29" r="27" fill="#fff"/><path d="M52 15A27 27 0 0 1 12 50 30 30 0 0 0 52 15" fill="#d9c6e0"/><circle cx="20" cy="26" r="4" fill="#2c0f38"/><circle cx="37" cy="26" r="4" fill="#2c0f38"/><path d="M20 35q8 9 17 0" fill="none" stroke="#2c0f38" stroke-width="3.5" stroke-linecap="round"/></svg></div>
+</section>
+<div id="picks" role="group" aria-label="Melyik dal ez?"></div>
+</main>
+<script>{
+const $=i=>document.getElementById(i);
+const COL=[['Piros','#ff5a52'],['Narancs','#ff9838'],['Sárga','#ffdc3d'],['Zöld','#6fd34f'],['Türkiz','#35d6c8'],['Kék','#5aa2ff'],['Lila','#b07cff'],['Rózsaszín','#ff8fcb']];
+// the 8 bars are 8 white piano keys in a row, starting from a different key for some songs (0 = C ... 5 = A); bar 1 always sounds as C
+const WHITE=[0,2,4,5,7,9,11],key=k=>(k/7|0)*12+WHITE[k%7],tone=(from,bar)=>key(from+bar)-key(from);
+// [title, seconds per beat, bars, beats per note, starting white key if not C]
+const SONGS=[
+["Boci, boci tarka", 0.6, "131355131355", ".5 .5 .5 .5 1 1 .5 .5 .5 .5 1 1"],
+["Tavaszi szél vizet áraszt", 0.5, "456655645", "1 1 1 1 1 .5 .5 1 1"],
+["Hull a pelyhes fehér hó", 0.6, "1155665", ".5 .5 .5 .5 .5 .5 1"],
+["Érik a szőlő", 0.55, "6636755676", "1 .5 .5 1 1 1 .5 .5 1 1"],
+["Kis kece lányom", 0.5, "2666564432", "1 .5 .5 1 1 1 .5 .5 1 1"],
+["Hej, Dunáról fúj a szél", 0.6, "6653665", ".5 .5 .5 .5 .5 .5 1"],
+["Bújj, bújj, zöld ág", 0.5, "565355653", "1 1 1 1 1 .5 .5 1 1"],
+["Csip-csip csóka", 0.5, "56535653", "1 1 1 1 1 1 1 1"],
+["Debrecenbe kéne menni", 0.5, "55553511", ".5 .5 .5 .5 1 1 1 1"],
+["A part alatt", 0.5, "11651165", ".5 .5 1 2 .5 .5 1 2"],
+["Kis kacsa fürdik", 0.5, "5565355653", "1 .5 .5 1 1 1 .5 .5 1 1"],
+["Cifra palota", 0.55, "6664144556", "1 1 .5 .5 1 .5 .5 .5 .5 2"],
+["Megfogtam egy szúnyogot", 0.55, "2343432234322", ".5 .5 .5 .5 .5 .5 1 .5 .5 .5 .5 1 1"],
+["Ha én cica volnék", 0.55, "555653555653", ".5 .5 .5 .5 1 1 .5 .5 .5 .5 1 1"],
+["Az árgyélus kismadár", 0.55, "2255531114322", ".5 .5 .5 .5 .5 .5 1 .5 .5 .5 .5 1 1"],
+["Aki dudás akar lenni", 0.4, "85543455", "1 1 1 1 1 1 1 1"],
+["Mennyből az angyal", 0.55, "4434166564", "1 .5 .5 1 1 1 .5 .5 1 1"],
+["Hinta, palinta", 0.6, "535535533553", "1 1 .25 .75 1 .5 .5 .5 .5 .25 .75 1"],
+["A csitári hegyek alatt", 0.6, "14687654", ".5 1.5 1 1 .5 1.5 .5 1.5", 5],
+["Á, bé, cé, dé", 0.4, "11154321", "1 1 1 3 1 1 1 3"],
+["A jó lovas katonának", 0.5, "11887777", ".5 1.5 .5 1.5 .5 1.5 1 1", 4],
+["Jár a baba, jár", 0.55, "5556555565", ".5 .5 .5 .5 2 .5 .5 .5 .5 2"],
+["Árkot ugrott a szúnyog", 0.55, "1121444112144", ".5 .5 .5 .5 .5 .5 1 .5 .5 .5 .5 1 1"],
+["Borsót főztem", 0.5, "56535653", "1 1 1 1 1 1 1 1"],
+["Cirmos cica, haj!", 0.55, "5556555565", ".5 .5 .5 .5 2 .5 .5 .5 .5 2"],
+["Csiga-biga, gyere ki", 0.55, "5556553", ".5 .5 .5 .5 .5 .5 1"],
+["Csipkefa bimbója", 0.7, "525525665325", ".5 .5 1 .5 .5 1 .25 .75 .5 .5 1 1"],
+["Egy boszorka van", 0.55, "1232112321", ".5 .5 .5 .5 2 .5 .5 .5 .5 2"],
+["Egy kis malac", 0.6, "3523111", ".5 .5 .5 .5 .5 .5 1"],
+["Elesett a lúd a jégen", 0.42, "55555858", ".5 .5 .5 .5 1 1 1 1"],
+["Én kis kertet kerteltem", 0.55, "5533553", ".5 .5 .5 .5 .5 .5 1"],
+["Erdő, erdő, erdő", 0.55, "143458", "1 1 1 1 2 2"],
+["Erre kakas, erre tyúk", 0.55, "6655464", ".5 .5 .5 .5 .5 .5 1"],
+["Felülről fúj az őszi szél", 0.55, "543434322", "1.5 .5 .5 1.5 2 1.5 .5 2 2"],
+["Gólyát látok", 0.5, "565355653", "1 1 1 1 1 .5 .5 1 1"],
+["Gyí, paci, paripa", 0.5, "5565535556553", "1 .5 .5 .5 .5 1 .5 .5 .5 .5 .5 .5 1"],
+["Ha felmegyek a budai nagy hegyre", 0.55, "22225565432", ".5 .5 .5 .5 .5 .5 .5 .5 1 1 2"],
+["Hol jártál, báránykám?", 0.6, "8553213153221", ".5 .5 1 .5 .5 1 .5 .5 .5 .5 .5 .5 1"],
+["Hová mégy, te kis nyulacska?", 0.45, "55435543", "1 1 1 1 1 1 1 1"],
+["Hull a szilva a fáról", 0.5, "11887884476551", ".5 .5 .5 .5 .5 1 .5 .5 .5 .5 .5 .5 1 1", 5],
+["Jön a kocsi, most érkeztünk", 0.6, "11555321", ".5 .5 .5 .5 1 1 1 1"],
+["Katalinka, szállj el", 0.55, "332212332212", ".5 .5 .5 .5 1 1 .5 .5 .5 .5 1 1"],
+["Kiskarácsony, nagykarácsony", 0.6, "52576566", ".5 .5 1 1 .5 .5 1 1"],
+["Kitrákotty-mese", 0.5, "45645554614", ".5 .5 .5 .5 .5 .5 .5 .5 1 1 2"],
+["Komáromi kisleány", 0.6, "5523432", ".5 .5 .5 .5 .5 .5 1"],
+["Lepke, lepke", 0.5, "5353553353", "1 1 1 1 .5 .5 .5 .5 1 1"],
+["Lóg a lába, lóga", 0.55, "555653555653", ".5 .5 .5 .5 1 1 .5 .5 .5 .5 1 1"],
+["Mackó, mackó, ugorjál!", 0.55, "6655445", ".5 .5 .5 .5 .5 .5 1"],
+["Megyen már a hajnalcsillag lefelé", 0.6, "56535432311", ".5 .5 .5 .5 .5 .5 .5 .5 .5 1.5 2"],
+["Pásztorok, keljünk fel", 0.5, "864534", "1 .5 .5 1 1 2"],
+["Pásztorok, pásztorok", 0.5, "1351354321", "1 .5 .5 1 .5 .5 .5 .5 1 2"],
+["Sétálunk, sétálunk", 0.5, "556556555654321", "1 .5 .5 1 .5 .5 .5 .5 .5 .5 .5 .5 .5 .5 2"],
+["Tente, baba, tente", 0.6, "553353553353", ".5 .5 .5 .5 1 1 .5 .5 .5 .5 1 1"],
+["Tik csak esztek, isztok", 0.55, "332212332212", ".5 .5 .5 .5 1 1 .5 .5 .5 .5 1 1"],
+["Volt nekem egy kecském", 0.55, "666532555", ".5 .5 .5 .5 1 1 .5 .5 1"],
+["Zsip, zsup, kender zsup", 0.5, "5355355335535", "1 1 .5 .5 1 .5 .5 .5 .5 .5 .5 1 2"],
+["Klapka-induló", 0.5, "333321123", "1 1 .5 1 .5 .5 .5 1 2"],
+["Áj, báj, kecskeháj", 0.5, "555355355444", "1 1 .5 .5 1 .5 .5 .5 .5 .5 .5 1"],
+["Győri kanász a dombon", 0.55, "5565522112342", ".5 .5 .5 .5 .5 .5 1 .5 .5 .5 .5 1 1"],
+["Ősszel érik, babám", 0.55, "787652", "1.5 .5 .5 .5 .5 1"],
+["Nincs Szentesen olyan asszony", 0.55, "36666786", ".5 .5 .5 .5 .5 .5 .5 1"],
+["Megrakják a tüzet", 0.55, "663366533233", ".5 .5 .5 .5 .5 1.5 .5 .5 .5 .5 .5 1.5"],
+["Még azt mondják, nem illik", 0.55, "2343432234322", ".5 .5 .5 .5 .5 .5 1 .5 .5 .5 .5 1 1"],
+["Fut, szalad a pejkó", 0.55, "666564555564", ".5 .5 .5 .5 1 1 .5 .5 .5 .5 1 1"],
+["De jó a dió!", 0.55, "1235312353", ".5 .5 .5 .5 2 .5 .5 .5 .5 2"],
+["Hopp, ide tisztán", 0.6, "6678766763", ".5 .5 .5 .5 1 .5 .5 .5 .5 1"],
+["Ennek a gazdának", 0.55, "12345566465", ".5 .5 .5 .5 1 1 .5 .5 .5 .5 2"],
+["Nem vagyok én senkinek sem adósa", 0.55, "55885588555", ".5 .5 .5 .5 .5 .5 .5 .5 .5 1 1"],
+["Az alföldi csárdába'", 0.55, "6676325", ".5 .5 .5 .5 1 1 2"],
+["Jaj, de beteg vagyok", 0.5, "123411", "1.5 .5 .5 1.5 2 2"],
+["Ugráljunk, mint a verebek!", 0.55, "56555565", "1 1 2 .5 .5 .5 .5 2"]
+].map(([t,sec,n,b,from=0])=>({t,sec,from,n:[...n].map(x=>x-1),b:b.split(' ').map(Number)}));
+const ROUNDS=8;
+// some folk songs share a tune: two songs that start alike are never offered as answers to the same question
+const start=g=>g.n.slice(1,5).map(x=>tone(g.from,x)-tone(g.from,g.n[0])).join();
+const alike=(a,b)=>start(SONGS[a])===start(SONGS[b]);
+const load=k=>{try{return JSON.parse(localStorage.getItem(k))}catch{return null}},store=(k,v)=>{try{localStorage.setItem(k,JSON.stringify(v))}catch{}};
+const mix=a=>{a=[...a];for(let i=a.length-1;i>0;i--){const j=Math.random()*(i+1)|0;[a[i],a[j]]=[a[j],a[i]]}return a};
+let best=0;try{best=+localStorage.getItem('xiloguess-best-hu')||0}catch{}
+let s,timers=[],ac,out;
+
+function sound(){
+  if(!ac){
+    try{if(navigator.audioSession)navigator.audioSession.type='playback'}catch{}
+    const A=window.AudioContext||window.webkitAudioContext;if(!A)return false;
+    ac=new A();out=ac.createDynamicsCompressor();out.connect(ac.destination);
+  }
+  if(ac.state!=='running')ac.resume().catch(()=>{});
+  return true;
+}
+function ring(i){
+  if(!sound())return;
+  const hz=523.25*2**(tone(SONGS[s.q[s.r]].from,i)/12);
+  const t=ac.currentTime+.005;
+  for(const [k,v,d] of [[1,.5,.95],[3,.14,.3],[6.1,.06,.09]]){
+    const o=ac.createOscillator(),g=ac.createGain();
+    o.frequency.value=hz*k;g.gain.setValueAtTime(0,t);
+    g.gain.linearRampToValueAtTime(v,t+.004);g.gain.exponentialRampToValueAtTime(.0001,t+d);
+    o.connect(g).connect(out);o.start(t);o.stop(t+d+.02);
+  }
+}
+function park(){const x=$('xy');$('mal').style.transform=`translate(${x.clientWidth-$('mal').offsetWidth-6}px,${x.clientHeight-$('mal').offsetHeight+6}px) rotate(-14deg)`}
+function strike(i){
+  ring(i);
+  const b=$('bars').children[i],m=$('mal');
+  b.classList.remove('hit');m.classList.remove('tap');void b.offsetWidth;b.classList.add('hit');m.classList.add('tap');
+  m.style.transform=`translate(${b.offsetLeft+b.offsetWidth/2-m.offsetWidth/2}px,${b.offsetTop+b.offsetHeight*.56}px) rotate(-8deg)`;
+}
+function hush(){timers.forEach(clearTimeout);timers=[];}
+function playTune(){
+  hush();sound();const g=SONGS[s.q[s.r]];let t=150;
+  g.n.forEach((n,k)=>{timers.push(setTimeout(()=>{strike(n);mark(k)},t));t+=g.b[k]*g.sec*1000});
+  timers.push(setTimeout(()=>{mark(-1);park()},t),setTimeout(next,t+900));
+}
+function next(){hush();if(s.r===ROUNDS-1){s.phase='end';draw();park()}else{s.r++;startRound()}}
+function mark(k){[...$('chips').children].forEach((c,j)=>{c.className=k<0?'':j===k?'now':'done'})}
+
+function newGame(){
+  // songs not played yet come first; when they run out, start over
+  let seen=load('xiloguess-seen');if(!Array.isArray(seen))seen=[];
+  let all=mix(SONGS.keys()),q=all.filter(i=>!seen.includes(SONGS[i].t)).slice(0,ROUNDS);
+  const fav=SONGS.findIndex(g=>g.t==='Kis kacsa fürdik');
+  if(!seen.length)q=[fav,...q.filter(i=>i!==fav)].slice(0,ROUNDS);
+  if(q.length<ROUNDS){seen=[];q=q.concat(all.filter(i=>!q.includes(i))).slice(0,ROUNDS)}
+  store('xiloguess-seen',seen.concat(q.map(i=>SONGS[i].t)));
+  s={v:3,q,r:0,stars:0};startRound();
+}
+function answers(a){
+  const o=[a];
+  for(const i of mix(SONGS.keys()))if(o.length<4&&!o.some(j=>j===i||alike(i,j)))o.push(i);
+  return mix(o);
+}
+function startRound(){
+  hush();const a=s.q[s.r];
+  Object.assign(s,{pos:0,phase:'play',left:3,wrong:[],
+    opts:answers(a)});
+  draw();park();
+}
+function hit(i){
+  if(s.phase==='won')return; // the tune is playing
+  strike(i);
+  if(s.phase!=='play')return;
+  const n=SONGS[s.q[s.r]].n;
+  if(n[s.pos]!==i){draw();$('chips').children[s.pos].classList.add('oops');$('say').textContent=`Nem ${COL[i][0].toLowerCase()}, hanem ${COL[n[s.pos]][0].toLowerCase()}!`;return}
+  if(++s.pos===n.length)s.phase='guess';
+  draw();
+}
+function guess(i){
+  if(s.phase==='won'){if(i===s.q[s.r])next();return} // tap the green answer to skip the tune
+  if(s.wrong.includes(i))return;
+  if(i!==s.q[s.r]){s.wrong.push(i);s.left=Math.max(0,s.left-1);draw();$('say').textContent='Nem ez az. Próbáld újra!';return}
+  hush();s.stars+=s.left;s.phase='won';
+  if(s.r===ROUNDS-1&&s.stars>best){best=s.stars;try{localStorage.setItem('xiloguess-best-hu',best)}catch{}}
+  draw();playTune();
+}
+// biggest colors that still fit in their box
+function squeeze(){
+  const c=$('chips');if(c.hidden)return;
+  for(let k=1.2;k>.4;k-=.04){c.style.setProperty('--k',k);if(c.scrollHeight<=c.clientHeight)break}
+}
+function draw(){
+  const g=SONGS[s.q[s.r]],p=s.phase,end=p==='end';
+  $('chips').hidden=end;
+  const unit=Math.min(...g.b);
+  $('chips').innerHTML=g.n.map((n,k)=>`<li aria-label="${COL[n][0]}" class="${p!=='play'?'':k<s.pos?'done':k===s.pos?'now':''}" style="--c:${COL[n][1]};--w:${Math.min(92,26+10*g.b[k]/unit)}px">${n+1}</li>`).join('');
+  $('picks').innerHTML=s.opts.map(i=>`<button class="b ${s.wrong.includes(i)?'no':p==='won'&&i===s.q[s.r]?'yes':''}" data-i="${i}" ${end||s.wrong.includes(i)||p==='won'&&i!==s.q[s.r]?'disabled':''}>${SONGS[i].t}</button>`).join('');
+  $('say').textContent=p==='play'?(s.pos?`Következik: ${COL[g.n[s.pos]][0].toLowerCase()}`:`Játszd el a színeket! Az első: ${COL[g.n[0]][0].toLowerCase()}!`)
+    :p==='guess'?'Melyik dalt játszottad el?'
+    :p==='won'?`Eltaláltad! Ez a dal: ${g.t}.`
+    :`Vége a játéknak! Eredményed: ${ROUNDS*3} csillagból ${s.stars}. ${s.stars>=best?'Ez a legjobb eredményed!':`A rekordod: ${best}.`}`;
+  $('again').textContent=end?'Új játék':'Elölről';$('again').disabled=p==='won'||!end&&!s.pos;
+  document.body.classList.toggle('end',end);squeeze();
+}
+$('bars').innerHTML=COL.map(([n,c],i)=>`<button aria-label="${n}, ${i+1}" data-i="${i}" style="--c:${c}">${i+1}</button>`).join('');
+$('bars').addEventListener('pointerdown',e=>{const b=e.target.closest('button');if(b&&e.button===0)hit(+b.dataset.i)});
+$('bars').addEventListener('click',e=>{const b=e.target.closest('button');if(b&&e.detail===0)hit(+b.dataset.i)});
+// iPhones only unlock sound when the finger lifts
+for(const ev of ['pointerup','touchend'])addEventListener(ev,()=>{if(ac&&ac.state!=='running')sound()});
+addEventListener('keydown',e=>{if(!e.repeat&&!e.ctrlKey&&!e.metaKey&&!e.altKey&&e.key>='1'&&e.key<='8'&&e.key.length===1)hit(e.key-1)});
+$('picks').addEventListener('click',e=>{const b=e.target.closest('button');if(b)guess(+b.dataset.i)});
+$('again').onclick=()=>{if(s.phase==='end'){newGame();return}hush();s.pos=0;s.phase='play';draw();park()};
+const ro=new ResizeObserver(()=>{park();if(s)squeeze()});ro.observe($('xy'));
+const hot=window.claude?.hot;
+hot?.snapshot?.(()=>s);
+const boot=d=>{if(d?.v===3&&d.q&&d.q.every(i=>SONGS[i])&&d.opts){s=d;if(s.phase==='play'&&s.pos>=SONGS[s.q[s.r]].n.length)s.pos=0;draw();park();if(s.phase==='won')timers.push(setTimeout(next,900))}else newGame()};
+hot?.ready?hot.ready(boot):boot(hot?.data);
+}</script></body></html>
